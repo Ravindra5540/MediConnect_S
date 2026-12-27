@@ -1,0 +1,199 @@
+package com.mediconnect.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Optional;
+
+import com.mediconnect.common.exception.BusinessRuleException;
+import com.mediconnect.dto.AppointmentDtos;
+import com.mediconnect.dto.NotificationDtos;
+import com.mediconnect.entity.Appointment;
+import com.mediconnect.entity.DoctorProfile;
+import com.mediconnect.entity.PatientProfile;
+import com.mediconnect.entity.Specialist;
+import com.mediconnect.entity.User;
+import com.mediconnect.entity.enums.AppointmentStatus;
+import com.mediconnect.entity.enums.UserRole;
+import com.mediconnect.repository.AppointmentRepository;
+import com.mediconnect.repository.DoctorProfileRepository;
+import com.mediconnect.repository.PatientProfileRepository;
+import com.mediconnect.repository.UserRepository;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+
+@ExtendWith(MockitoExtension.class)
+class AppointmentServiceTest {
+
+    private static final Clock CLOCK = Clock.fixed(
+            Instant.parse("2027-01-04T03:30:00Z"), ZoneId.of("Asia/Kolkata"));
+    private static final LocalDateTime START = LocalDateTime.of(2027, 1, 4, 10, 0);
+    private static final LocalDateTime END = START.plusMinutes(30);
+
+    @Mock
+    private AppointmentRepository appointmentRepository;
+    @Mock
+    private PatientProfileRepository patientProfileRepository;
+    @Mock
+    private DoctorProfileRepository doctorProfileRepository;
+    @Mock
+    private UserRepository userRepository;
+    @Mock
+    private DoctorAvailabilityService availabilityService;
+    @Mock
+    private AppointmentStatusHistoryService historyService;
+    @Mock
+    private NotificationService notificationService;
+    @Mock
+    private EntityManager entityManager;
+
+    private AppointmentService service;
+    private DoctorProfile doctor;
+    private PatientProfile patient;
+    private User doctorUser;
+    private User patientUser;
+    private Specialist specialist;
+
+    @BeforeEach
+    void setUp() {
+        service = new AppointmentService(
+                appointmentRepository, patientProfileRepository, doctorProfileRepository, userRepository,
+                availabilityService, historyService, notificationService, entityManager, CLOCK);
+        doctor = org.mockito.Mockito.mock(DoctorProfile.class);
+        patient = org.mockito.Mockito.mock(PatientProfile.class);
+        doctorUser = org.mockito.Mockito.mock(User.class);
+        patientUser = org.mockito.Mockito.mock(User.class);
+        specialist = org.mockito.Mockito.mock(Specialist.class);
+
+        org.mockito.Mockito.lenient().when(doctor.getId()).thenReturn(10L);
+        org.mockito.Mockito.lenient().when(doctor.getUser()).thenReturn(doctorUser);
+        org.mockito.Mockito.lenient().when(doctor.getSpecialist()).thenReturn(specialist);
+        org.mockito.Mockito.lenient().when(doctor.isAcceptingAppointments()).thenReturn(true);
+        org.mockito.Mockito.lenient().when(doctorUser.getId()).thenReturn(20L);
+        org.mockito.Mockito.lenient().when(doctorUser.isActive()).thenReturn(true);
+        org.mockito.Mockito.lenient().when(specialist.isActive()).thenReturn(true);
+        org.mockito.Mockito.lenient().when(patient.getId()).thenReturn(30L);
+        org.mockito.Mockito.lenient().when(patient.getUser()).thenReturn(patientUser);
+        org.mockito.Mockito.lenient().when(patientUser.getId()).thenReturn(40L);
+        org.mockito.Mockito.lenient().when(patientUser.getRole()).thenReturn(UserRole.PATIENT);
+        org.mockito.Mockito.lenient().when(patientUser.isActive()).thenReturn(true);
+
+        org.mockito.Mockito.lenient().when(entityManager.find(
+                DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE)).thenReturn(doctor);
+        org.mockito.Mockito.lenient().when(userRepository.findById(40L)).thenReturn(Optional.of(patientUser));
+        org.mockito.Mockito.lenient().when(patientProfileRepository.findByUser_Id(40L)).thenReturn(Optional.of(patient));
+        org.mockito.Mockito.lenient().when(availabilityService.getSlotDurationForAppointment(10L, START, END)).thenReturn(30);
+        org.mockito.Mockito.lenient().when(appointmentRepository.saveAndFlush(any(Appointment.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @Test
+    void booksInTransactionAfterLockingDoctorAndCreatesHistoryAndNotifications() {
+        when(appointmentRepository.countOverlappingPendingOrConfirmedAppointments(10L, START, END))
+                .thenReturn(0L);
+
+        AppointmentDtos.Response response = service.book(
+                40L, new AppointmentDtos.BookRequest(10L, START, END, "Checkup", null));
+
+        assertEquals(AppointmentStatus.PENDING, response.status());
+        InOrder order = inOrder(entityManager, appointmentRepository);
+        order.verify(entityManager).find(DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE);
+        order.verify(appointmentRepository)
+                .countOverlappingPendingOrConfirmedAppointments(10L, START, END);
+        verify(historyService).recordStatusChange(
+                any(Appointment.class), eq(null), eq(AppointmentStatus.PENDING), eq(40L), any());
+        verify(notificationService, org.mockito.Mockito.times(2)).create(any(NotificationDtos.CreateRequest.class));
+    }
+
+    @Test
+    void rejectsOverlappingBookingBeforePersisting() {
+        when(appointmentRepository.countOverlappingPendingOrConfirmedAppointments(10L, START, END))
+                .thenReturn(1L);
+
+        assertThrows(BusinessRuleException.class, () -> service.book(
+                40L, new AppointmentDtos.BookRequest(10L, START, END, "Checkup", null)));
+        verify(appointmentRepository, never()).saveAndFlush(any(Appointment.class));
+    }
+
+    @Test
+    void rejectsBookingInThePastBeforeCheckingAvailability() {
+        LocalDateTime pastStart = START.minusDays(1);
+        LocalDateTime pastEnd = pastStart.plusMinutes(30);
+
+        assertThrows(BusinessRuleException.class, () -> service.book(
+                40L, new AppointmentDtos.BookRequest(10L, pastStart, pastEnd, "Checkup", null)));
+        verify(availabilityService, never()).getSlotDurationForAppointment(10L, pastStart, pastEnd);
+        verify(appointmentRepository, never())
+                .countOverlappingPendingOrConfirmedAppointments(10L, pastStart, pastEnd);
+    }
+
+    @Test
+    void onlyAllowsConfiguredStatusTransitionsAndRecordsSuccessfulChange() {
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
+        appointment.setStartAt(START);
+        appointment.setEndAt(END);
+        appointment.setStatus(AppointmentStatus.PENDING);
+        when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
+        User actor = org.mockito.Mockito.mock(User.class);
+        when(actor.getId()).thenReturn(60L);
+        when(userRepository.findById(60L)).thenReturn(Optional.of(actor));
+
+        AppointmentDtos.Response response = service.confirm(50L, 60L);
+
+        assertEquals(AppointmentStatus.CONFIRMED, response.status());
+        verify(historyService).recordStatusChange(
+                appointment, AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED, 60L, null);
+    }
+
+    @Test
+    void rejectsInvalidTerminalStatusTransition() {
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setStatus(AppointmentStatus.PENDING);
+        when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
+
+        assertThrows(BusinessRuleException.class, () -> service.complete(50L, 60L));
+        verify(appointmentRepository, never()).saveAndFlush(any(Appointment.class));
+    }
+
+    @Test
+    void cancellationChangesStatusAndPersistsReason() {
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
+        appointment.setStartAt(START);
+        appointment.setEndAt(END);
+        appointment.setStatus(AppointmentStatus.CONFIRMED);
+        User actor = org.mockito.Mockito.mock(User.class);
+        when(actor.getId()).thenReturn(60L);
+        when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
+        when(userRepository.findById(60L)).thenReturn(Optional.of(actor));
+
+        AppointmentDtos.Response response = service.cancel(50L, 60L, "Patient request");
+
+        assertEquals(AppointmentStatus.CANCELLED, response.status());
+        assertEquals("Patient request", response.cancellationReason());
+    }
+}
