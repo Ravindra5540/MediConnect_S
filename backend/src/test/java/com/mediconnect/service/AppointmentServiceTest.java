@@ -42,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -135,7 +136,15 @@ class AppointmentServiceTest {
                 .countOverlappingPendingOrConfirmedAppointments(10L, START, END);
         verify(historyService).recordStatusChange(
                 any(Appointment.class), eq(null), eq(AppointmentStatus.PENDING), eq(40L), any());
-        verify(notificationService, org.mockito.Mockito.times(2)).create(any(NotificationDtos.CreateRequest.class));
+        ArgumentCaptor<NotificationDtos.CreateRequest> requests =
+                ArgumentCaptor.forClass(NotificationDtos.CreateRequest.class);
+        verify(notificationService, org.mockito.Mockito.times(2)).create(requests.capture());
+        assertEquals(List.of(40L, 20L), requests.getAllValues().stream()
+                .map(NotificationDtos.CreateRequest::userId)
+                .toList());
+        assertEquals(List.of("APPOINTMENT_BOOKED", "APPOINTMENT_BOOKED"), requests.getAllValues().stream()
+                .map(NotificationDtos.CreateRequest::notificationType)
+                .toList());
     }
 
     @Test
@@ -189,6 +198,11 @@ class AppointmentServiceTest {
         assertEquals(AppointmentStatus.CONFIRMED, response.status());
         verify(historyService).recordStatusChange(
                 appointment, AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED, 20L, null);
+        ArgumentCaptor<NotificationDtos.CreateRequest> request =
+                ArgumentCaptor.forClass(NotificationDtos.CreateRequest.class);
+        verify(notificationService).create(request.capture());
+        assertEquals(40L, request.getValue().userId());
+        assertEquals("Appointment confirmed", request.getValue().title());
     }
 
     @Test
@@ -237,7 +251,11 @@ class AppointmentServiceTest {
         verify(historyService).recordStatusChange(
                 appointment, AppointmentStatus.PENDING, AppointmentStatus.REJECTED,
                 20L, "Unavailable that day.");
-        verify(notificationService).create(any(NotificationDtos.CreateRequest.class));
+        ArgumentCaptor<NotificationDtos.CreateRequest> request =
+                ArgumentCaptor.forClass(NotificationDtos.CreateRequest.class);
+        verify(notificationService).create(request.capture());
+        assertEquals(40L, request.getValue().userId());
+        assertEquals("Appointment rejected", request.getValue().title());
     }
 
     @Test
@@ -257,6 +275,11 @@ class AppointmentServiceTest {
         assertEquals(AppointmentStatus.COMPLETED, response.status());
         verify(historyService).recordStatusChange(
                 appointment, AppointmentStatus.CONFIRMED, AppointmentStatus.COMPLETED, 20L, null);
+        ArgumentCaptor<NotificationDtos.CreateRequest> request =
+                ArgumentCaptor.forClass(NotificationDtos.CreateRequest.class);
+        verify(notificationService).create(request.capture());
+        assertEquals(40L, request.getValue().userId());
+        assertEquals("Appointment completed", request.getValue().title());
     }
 
     @Test
@@ -330,6 +353,11 @@ class AppointmentServiceTest {
 
         assertEquals(AppointmentStatus.CANCELLED, response.status());
         assertEquals("Patient request", response.cancellationReason());
+        ArgumentCaptor<NotificationDtos.CreateRequest> request =
+                ArgumentCaptor.forClass(NotificationDtos.CreateRequest.class);
+        verify(notificationService).create(request.capture());
+        assertEquals(20L, request.getValue().userId());
+        assertEquals("Appointment cancelled", request.getValue().title());
     }
 
     @Test

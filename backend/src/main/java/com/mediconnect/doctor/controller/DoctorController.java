@@ -8,11 +8,13 @@ import com.mediconnect.dto.AppointmentDtos;
 import com.mediconnect.dto.AvailabilityDtos;
 import com.mediconnect.dto.DoctorDtos;
 import com.mediconnect.dto.DoctorInstructionDtos;
+import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.entity.enums.AppointmentStatus;
 import com.mediconnect.service.AppointmentService;
 import com.mediconnect.service.DoctorAvailabilityService;
 import com.mediconnect.service.DoctorInstructionService;
 import com.mediconnect.service.DoctorService;
+import com.mediconnect.service.NotificationService;
 
 import jakarta.validation.Valid;
 
@@ -39,16 +41,40 @@ public class DoctorController {
     private final DoctorAvailabilityService availabilityService;
     private final AppointmentService appointmentService;
     private final DoctorInstructionService instructionService;
+    private final NotificationService notificationService;
 
     public DoctorController(
             DoctorService doctorService,
             DoctorAvailabilityService availabilityService,
             AppointmentService appointmentService,
-            DoctorInstructionService instructionService) {
+            DoctorInstructionService instructionService,
+            NotificationService notificationService) {
         this.doctorService = doctorService;
         this.availabilityService = availabilityService;
         this.appointmentService = appointmentService;
         this.instructionService = instructionService;
+        this.notificationService = notificationService;
+    }
+
+    @GetMapping("/notifications")
+    public Page<NotificationDtos.Response> getNotifications(Pageable pageable) {
+        return notificationService.getCurrentNotifications(pageable);
+    }
+
+    @GetMapping("/notifications/unread")
+    public Page<NotificationDtos.Response> getUnreadNotifications(Pageable pageable) {
+        return notificationService.getCurrentUnreadNotifications(pageable);
+    }
+
+    @PatchMapping("/notifications/{notificationId}/read")
+    public NotificationDtos.Response markNotificationAsRead(@PathVariable Long notificationId) {
+        return notificationService.markCurrentNotificationAsRead(notificationId);
+    }
+
+    @PatchMapping("/notifications/read-all")
+    public NotificationDtos.MarkAllReadResponse markAllNotificationsAsRead() {
+        return new NotificationDtos.MarkAllReadResponse(
+                notificationService.markCurrentNotificationsAsRead());
     }
 
     @GetMapping("/dashboard")

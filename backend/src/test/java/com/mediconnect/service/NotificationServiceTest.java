@@ -2,6 +2,7 @@ package com.mediconnect.service;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -9,6 +10,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Optional;
+
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.entity.Notification;
@@ -54,8 +59,9 @@ class NotificationServiceTest {
         notification.setUser(user);
         when(notificationRepository.findById(9L)).thenReturn(Optional.of(notification));
         when(notificationRepository.save(any(Notification.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        authenticate(UserRole.PATIENT, 7L);
 
-        NotificationDtos.Response response = service.markAsRead(9L);
+        NotificationDtos.Response response = service.markCurrentNotificationAsRead(9L);
 
         assertTrue(response.read());
         org.junit.jupiter.api.Assertions.assertEquals(CLOCK.instant(), response.readAt());
@@ -67,13 +73,14 @@ class NotificationServiceTest {
         NotificationService service = new NotificationService(
                 notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
         when(notificationRepository.markAllAsReadForUser(7L, CLOCK.instant())).thenReturn(3);
+        authenticate(UserRole.PATIENT, 7L);
 
-        org.junit.jupiter.api.Assertions.assertEquals(3, service.markAllAsRead(7L));
+        org.junit.jupiter.api.Assertions.assertEquals(3, service.markCurrentNotificationsAsRead());
         verify(notificationRepository).markAllAsReadForUser(7L, CLOCK.instant());
     }
 
     @Test
-    void patientCannotMarkAnotherUsersNotificationAsRead() {
+    void currentUserCanOnlyMarkTheirOwnNotificationAsRead() {
         NotificationService service = new NotificationService(
                 notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
         User owner = org.mockito.Mockito.mock(User.class);
@@ -81,21 +88,38 @@ class NotificationServiceTest {
         Notification notification = new Notification();
         notification.setUser(owner);
         when(notificationRepository.findById(9L)).thenReturn(Optional.of(notification));
-        authenticatePatient(7L);
+        authenticate(UserRole.DOCTOR, 7L);
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 org.springframework.security.access.AccessDeniedException.class,
-                () -> service.markCurrentPatientNotificationAsRead(9L));
+                () -> service.markCurrentNotificationAsRead(9L));
         org.mockito.Mockito.verify(notificationRepository, org.mockito.Mockito.never())
                 .save(notification);
     }
 
-    private static void authenticatePatient(Long userId) {
+    @Test
+    void currentUserListQueriesOnlyTheirNotificationsAndUnreadPageIncludesCountMetadata() {
+        NotificationService service = new NotificationService(
+                notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
+        PageRequest pageRequest = PageRequest.of(0, 1);
+        Page<Notification> unreadPage = new PageImpl<>(java.util.List.of(), pageRequest, 4);
+        when(notificationRepository.findByUser_IdAndReadFalseOrderByCreatedAtDesc(7L, pageRequest))
+                .thenReturn(unreadPage);
+        authenticate(UserRole.ADMIN, 7L);
+
+        Page<NotificationDtos.Response> response = service.getCurrentUnreadNotifications(pageRequest);
+
+        org.junit.jupiter.api.Assertions.assertEquals(4, response.getTotalElements());
+        verify(notificationRepository)
+                .findByUser_IdAndReadFalseOrderByCreatedAtDesc(eq(7L), eq(pageRequest));
+    }
+
+    private static void authenticate(UserRole role, Long userId) {
         var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
-                new AuthenticatedUser(userId, "patient@example.test", UserRole.PATIENT),
+                new AuthenticatedUser(userId, role.name().toLowerCase() + "@example.test", role),
                 null,
                 java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
-                        "ROLE_PATIENT")));
+                        "ROLE_" + role.name())));
         org.springframework.security.core.context.SecurityContextHolder.getContext()
                 .setAuthentication(authentication);
     }

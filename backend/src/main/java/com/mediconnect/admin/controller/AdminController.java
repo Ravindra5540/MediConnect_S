@@ -3,9 +3,11 @@ package com.mediconnect.admin.controller;
 import java.time.LocalDateTime;
 
 import com.mediconnect.dto.AdminDtos;
+import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.dto.SpecialistDtos;
 import com.mediconnect.entity.enums.AppointmentStatus;
 import com.mediconnect.service.AdminService;
+import com.mediconnect.service.NotificationService;
 
 import jakarta.validation.Valid;
 
@@ -30,9 +32,32 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminController {
 
     private final AdminService adminService;
+    private final NotificationService notificationService;
 
-    public AdminController(AdminService adminService) {
+    public AdminController(AdminService adminService, NotificationService notificationService) {
         this.adminService = adminService;
+        this.notificationService = notificationService;
+    }
+
+    @GetMapping("/notifications")
+    public Page<NotificationDtos.Response> getNotifications(Pageable pageable) {
+        return notificationService.getCurrentNotifications(pageable);
+    }
+
+    @GetMapping("/notifications/unread")
+    public Page<NotificationDtos.Response> getUnreadNotifications(Pageable pageable) {
+        return notificationService.getCurrentUnreadNotifications(pageable);
+    }
+
+    @PatchMapping("/notifications/{notificationId}/read")
+    public NotificationDtos.Response markNotificationAsRead(@PathVariable Long notificationId) {
+        return notificationService.markCurrentNotificationAsRead(notificationId);
+    }
+
+    @PatchMapping("/notifications/read-all")
+    public NotificationDtos.MarkAllReadResponse markAllNotificationsAsRead() {
+        return new NotificationDtos.MarkAllReadResponse(
+                notificationService.markCurrentNotificationsAsRead());
     }
 
     @GetMapping("/dashboard")

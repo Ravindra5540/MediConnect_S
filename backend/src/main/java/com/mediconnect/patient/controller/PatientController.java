@@ -143,22 +143,22 @@ public class PatientController {
 
     @GetMapping("/notifications")
     public Page<NotificationDtos.Response> getNotifications(Pageable pageable) {
-        return notificationService.getCurrentPatientNotifications(pageable);
+        return notificationService.getCurrentNotifications(pageable);
     }
 
     @GetMapping("/notifications/unread")
     public Page<NotificationDtos.Response> getUnreadNotifications(Pageable pageable) {
-        return notificationService.getCurrentPatientUnreadNotifications(pageable);
+        return notificationService.getCurrentUnreadNotifications(pageable);
     }
 
     @PatchMapping("/notifications/{notificationId}/read")
     public NotificationDtos.Response markNotificationAsRead(@PathVariable Long notificationId) {
-        return notificationService.markCurrentPatientNotificationAsRead(notificationId);
+        return notificationService.markCurrentNotificationAsRead(notificationId);
     }
 
     @PatchMapping("/notifications/read-all")
     public NotificationDtos.MarkAllReadResponse markAllNotificationsAsRead() {
         return new NotificationDtos.MarkAllReadResponse(
-                notificationService.markCurrentPatientNotificationsAsRead());
+                notificationService.markCurrentNotificationsAsRead());
     }
 }

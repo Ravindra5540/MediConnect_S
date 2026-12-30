@@ -8,7 +8,6 @@ import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.Notification;
 import com.mediconnect.entity.User;
-import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.NotificationRepository;
 import com.mediconnect.repository.UserRepository;
@@ -69,46 +68,26 @@ public class NotificationService {
         return toResponse(notificationRepository.save(notification));
     }
 
-    public Page<NotificationDtos.Response> getByUser(
-            @NotNull Long userId, @NotNull Pageable pageable) {
+    public Page<NotificationDtos.Response> getCurrentNotifications(@NotNull Pageable pageable) {
+        Long userId = currentUserService.requireCurrentUser().userId();
         return notificationRepository.findByUser_IdOrderByCreatedAtDesc(userId, pageable)
                 .map(NotificationService::toResponse);
     }
 
-    public Page<NotificationDtos.Response> getUnreadByUser(
-            @NotNull Long userId, @NotNull Pageable pageable) {
+    public Page<NotificationDtos.Response> getCurrentUnreadNotifications(@NotNull Pageable pageable) {
+        Long userId = currentUserService.requireCurrentUser().userId();
         return notificationRepository.findByUser_IdAndReadFalseOrderByCreatedAtDesc(userId, pageable)
                 .map(NotificationService::toResponse);
     }
 
-    public Page<NotificationDtos.Response> getCurrentPatientNotifications(@NotNull Pageable pageable) {
-        return getByUser(requireCurrentPatient().userId(), pageable);
-    }
-
-    public Page<NotificationDtos.Response> getCurrentPatientUnreadNotifications(@NotNull Pageable pageable) {
-        return getUnreadByUser(requireCurrentPatient().userId(), pageable);
-    }
-
     @Transactional
-    public NotificationDtos.Response markCurrentPatientNotificationAsRead(@NotNull Long notificationId) {
-        AuthenticatedUser currentUser = requireCurrentPatient();
+    public NotificationDtos.Response markCurrentNotificationAsRead(@NotNull Long notificationId) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
         Notification notification = notificationRepository.findById(notificationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Notification", notificationId));
         if (!notification.getUser().getId().equals(currentUser.userId())) {
-            throw new AccessDeniedException("The authenticated patient cannot access this notification.");
+            throw new AccessDeniedException("The authenticated user cannot access this notification.");
         }
-        return markAsRead(notificationId);
-    }
-
-    @Transactional
-    public int markCurrentPatientNotificationsAsRead() {
-        return markAllAsRead(requireCurrentPatient().userId());
-    }
-
-    @Transactional
-    public NotificationDtos.Response markAsRead(@NotNull Long notificationId) {
-        Notification notification = notificationRepository.findById(notificationId)
-                .orElseThrow(() -> new ResourceNotFoundException("Notification", notificationId));
         if (!notification.isRead()) {
             notification.setRead(true);
             notification.setReadAt(Instant.now(clock));
@@ -118,7 +97,8 @@ public class NotificationService {
     }
 
     @Transactional
-    public int markAllAsRead(@NotNull Long userId) {
+    public int markCurrentNotificationsAsRead() {
+        Long userId = currentUserService.requireCurrentUser().userId();
         return notificationRepository.markAllAsReadForUser(userId, Instant.now(clock));
     }
 
@@ -137,11 +117,4 @@ public class NotificationService {
                 notification.getReadAt());
     }
 
-    private AuthenticatedUser requireCurrentPatient() {
-        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
-        if (currentUser.role() != UserRole.PATIENT) {
-            throw new AccessDeniedException("Notification access is restricted to patients.");
-        }
-        return currentUser;
-    }
 }

@@ -18,6 +18,7 @@ import com.mediconnect.config.SecurityConfiguration;
 import com.mediconnect.config.TimeConfiguration;
 import com.mediconnect.dto.AppointmentDtos;
 import com.mediconnect.dto.AuthDtos;
+import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.dto.PatientDtos;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AppointmentStatus;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -151,6 +153,50 @@ class PatientControllerTest {
                                 """))
                 .andExpect(status().isBadRequest());
         verify(authenticationService, never()).changePatientPassword(any(AuthDtos.ChangePasswordRequest.class));
+    }
+
+    @Test
+    void notificationEndpointsRemainAvailableOnlyToAuthenticatedPatients() throws Exception {
+        mockMvc.perform(get("/api/patient/notifications"))
+                .andExpect(status().isUnauthorized());
+
+        User doctor = user(UserRole.DOCTOR, 12L);
+        when(userRepository.findById(12L)).thenReturn(Optional.of(doctor));
+        mockMvc.perform(get("/api/patient/notifications")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token(UserRole.DOCTOR, 12L)))
+                .andExpect(status().isForbidden());
+
+        User patient = user(UserRole.PATIENT, 13L);
+        when(userRepository.findById(13L)).thenReturn(Optional.of(patient));
+        when(notificationService.getCurrentNotifications(any())).thenReturn(Page.empty());
+        when(notificationService.getCurrentUnreadNotifications(any())).thenReturn(Page.empty());
+        when(notificationService.markCurrentNotificationAsRead(9L))
+                .thenReturn(new NotificationDtos.Response(
+                        9L, 13L, "APPOINTMENT_STATUS_CHANGED", "Appointment", "Updated",
+                        22L, true, Instant.now(), Instant.now()));
+        when(notificationService.markCurrentNotificationsAsRead()).thenReturn(2);
+        String patientToken = token(UserRole.PATIENT, 13L);
+
+        mockMvc.perform(get("/api/patient/notifications")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + patientToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/patient/notifications/unread")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + patientToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                                "/api/patient/notifications/9/read")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + patientToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(
+                                "/api/patient/notifications/read-all")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + patientToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(2));
+
+        verify(notificationService).getCurrentNotifications(any());
+        verify(notificationService).getCurrentUnreadNotifications(any());
+        verify(notificationService).markCurrentNotificationAsRead(9L);
+        verify(notificationService).markCurrentNotificationsAsRead();
     }
 
     private PatientDtos.ProfileResponse profile() {

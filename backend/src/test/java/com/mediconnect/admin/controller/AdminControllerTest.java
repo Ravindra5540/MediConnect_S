@@ -23,6 +23,7 @@ import com.mediconnect.config.SecurityConfiguration;
 import com.mediconnect.config.TimeConfiguration;
 import com.mediconnect.dto.AdminDtos;
 import com.mediconnect.dto.DoctorDtos;
+import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.dto.SpecialistDtos;
 import com.mediconnect.dto.UserDtos;
 import com.mediconnect.entity.enums.AppointmentStatus;
@@ -32,6 +33,7 @@ import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.UserRepository;
 import com.mediconnect.security.JwtAuthenticationFilter;
 import com.mediconnect.service.AdminService;
+import com.mediconnect.service.NotificationService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +65,8 @@ class AdminControllerTest {
     private UserRepository userRepository;
     @MockitoBean
     private AdminService adminService;
+    @MockitoBean
+    private NotificationService notificationService;
 
     @Test
     void adminRoutesRejectAnonymousDoctorsAndPatients() throws Exception {
@@ -78,8 +82,47 @@ class AdminControllerTest {
             mockMvc.perform(get("/api/admin/patients/14/appointments")
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + token(role)))
                     .andExpect(status().isForbidden());
+            mockMvc.perform(get("/api/admin/notifications")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token(role)))
+                    .andExpect(status().isForbidden());
         }
         verifyNoInteractions(adminService);
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void adminCanManageOnlyTheirOwnNotificationRoutes() throws Exception {
+        User account = user(UserRole.ADMIN);
+        when(userRepository.findById(userId(UserRole.ADMIN))).thenReturn(Optional.of(account));
+        when(notificationService.getCurrentNotifications(any(Pageable.class))).thenReturn(Page.empty());
+        when(notificationService.getCurrentUnreadNotifications(any(Pageable.class))).thenReturn(Page.empty());
+        when(notificationService.markCurrentNotificationAsRead(9L))
+                .thenReturn(new NotificationDtos.Response(
+                        9L, userId(UserRole.ADMIN), "APPOINTMENT_STATUS_CHANGED", "Appointment", "Updated",
+                        22L, true, Instant.now(), Instant.now()));
+        when(notificationService.markCurrentNotificationsAsRead()).thenReturn(2);
+        String adminToken = token(UserRole.ADMIN);
+
+        mockMvc.perform(get("/api/admin/notifications")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/admin/notifications/unread")
+                        .param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/admin/notifications/9/read")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(userId(UserRole.ADMIN)));
+        mockMvc.perform(patch("/api/admin/notifications/read-all")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedCount").value(2));
+
+        verify(notificationService).getCurrentNotifications(any(Pageable.class));
+        verify(notificationService).getCurrentUnreadNotifications(any(Pageable.class));
+        verify(notificationService).markCurrentNotificationAsRead(9L);
+        verify(notificationService).markCurrentNotificationsAsRead();
     }
 
     @Test

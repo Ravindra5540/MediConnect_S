@@ -6,6 +6,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -13,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.time.Instant;
 import java.util.Optional;
 
+import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.config.SecurityConfiguration;
 import com.mediconnect.config.TimeConfiguration;
 import com.mediconnect.dto.DoctorDtos;
@@ -25,11 +27,13 @@ import com.mediconnect.service.AppointmentService;
 import com.mediconnect.service.DoctorAvailabilityService;
 import com.mediconnect.service.DoctorInstructionService;
 import com.mediconnect.service.DoctorService;
+import com.mediconnect.service.NotificationService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -61,6 +65,8 @@ class DoctorControllerTest {
     private AppointmentService appointmentService;
     @MockitoBean
     private DoctorInstructionService instructionService;
+    @MockitoBean
+    private NotificationService notificationService;
 
     @Test
     void profileEndpointRequiresDoctorRole() throws Exception {
@@ -79,6 +85,47 @@ class DoctorControllerTest {
         mockMvc.perform(get("/api/doctor/profile")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + token(UserRole.DOCTOR, 13L)))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void notificationEndpointsRequireDoctorAndUseCurrentUserScopedOperations() throws Exception {
+        mockMvc.perform(get("/api/doctor/notifications"))
+                .andExpect(status().isUnauthorized());
+
+        User patient = user(UserRole.PATIENT, 12L);
+        when(userRepository.findById(12L)).thenReturn(Optional.of(patient));
+        mockMvc.perform(get("/api/doctor/notifications")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token(UserRole.PATIENT, 12L)))
+                .andExpect(status().isForbidden());
+
+        User doctor = user(UserRole.DOCTOR, 13L);
+        when(userRepository.findById(13L)).thenReturn(Optional.of(doctor));
+        when(notificationService.getCurrentNotifications(any())).thenReturn(Page.empty());
+        when(notificationService.getCurrentUnreadNotifications(any())).thenReturn(Page.empty());
+        when(notificationService.markCurrentNotificationAsRead(9L))
+                .thenReturn(new NotificationDtos.Response(
+                        9L, 13L, "APPOINTMENT_STATUS_CHANGED", "Appointment", "Updated",
+                        22L, true, Instant.now(), Instant.now()));
+        when(notificationService.markCurrentNotificationsAsRead()).thenReturn(1);
+        String doctorToken = token(UserRole.DOCTOR, 13L);
+
+        mockMvc.perform(get("/api/doctor/notifications")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/doctor/notifications/unread")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/doctor/notifications/9/read")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/doctor/notifications/read-all")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorToken))
+                .andExpect(status().isOk());
+
+        verify(notificationService).getCurrentNotifications(any());
+        verify(notificationService).getCurrentUnreadNotifications(any());
+        verify(notificationService).markCurrentNotificationAsRead(9L);
+        verify(notificationService).markCurrentNotificationsAsRead();
     }
 
     @Test
