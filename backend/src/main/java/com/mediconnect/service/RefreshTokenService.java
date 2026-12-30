@@ -28,6 +28,15 @@ import org.springframework.validation.annotation.Validated;
 @Transactional(readOnly = true)
 public class RefreshTokenService {
 
+    public enum RotationStatus {
+        ROTATED,
+        INVALID,
+        REPLAYED
+    }
+
+    public record RotationResult(Long userId, RotationStatus status) {
+    }
+
     private final RefreshTokenRepository refreshTokenRepository;
     private final UserRepository userRepository;
     private final Clock clock;
@@ -47,7 +56,7 @@ public class RefreshTokenService {
         if (!request.expiresAt().isAfter(now)) {
             throw new BusinessRuleException("A refresh token must expire in the future.");
         }
-        User user = userRepository.findById(request.userId())
+        User user = userRepository.findByIdForUpdate(request.userId())
                 .orElseThrow(() -> new ResourceNotFoundException("User", request.userId()));
         if (!user.isActive()) {
             throw new BusinessRuleException("Cannot store a refresh token for an inactive user.");
@@ -63,6 +72,56 @@ public class RefreshTokenService {
         token.setTokenHash(tokenHash);
         token.setExpiresAt(request.expiresAt());
         return toResponse(refreshTokenRepository.save(token), now);
+    }
+
+    @Transactional
+    public RotationResult rotate(String rawToken, String replacementRawToken, Instant replacementExpiresAt) {
+        Instant now = Instant.now(clock);
+        if (!replacementExpiresAt.isAfter(now)) {
+            throw new BusinessRuleException("A refresh token must expire in the future.");
+        }
+
+        String oldTokenHash = hashToken(rawToken);
+        String replacementHash = hashToken(replacementRawToken);
+        Optional<Long> existingUserId = refreshTokenRepository.findUserIdByTokenHash(oldTokenHash);
+        if (existingUserId.isEmpty()) {
+            return new RotationResult(null, RotationStatus.INVALID);
+        }
+
+        Long userId = existingUserId.get();
+        Optional<User> lockedUser = userRepository.findByIdForUpdate(userId);
+        if (lockedUser.isEmpty()) {
+            return new RotationResult(null, RotationStatus.INVALID);
+        }
+        User user = lockedUser.get();
+        RefreshToken token = refreshTokenRepository.findByTokenHashForUpdate(oldTokenHash)
+                .orElse(null);
+        if (token == null) {
+            return new RotationResult(null, RotationStatus.INVALID);
+        }
+        if (token.getRevokedAt() != null) {
+            revokeAllForLockedUser(userId, now);
+            return new RotationResult(userId, RotationStatus.REPLAYED);
+        }
+        if (!token.getExpiresAt().isAfter(now)) {
+            return new RotationResult(null, RotationStatus.INVALID);
+        }
+        if (!user.isActive()) {
+            revokeAllForLockedUser(userId, now);
+            return new RotationResult(null, RotationStatus.INVALID);
+        }
+        if (refreshTokenRepository.findByTokenHash(replacementHash).isPresent()) {
+            throw new ConflictException("This refresh token has already been stored.");
+        }
+
+        token.setRevokedAt(now);
+        refreshTokenRepository.save(token);
+        RefreshToken replacement = new RefreshToken();
+        replacement.setUser(user);
+        replacement.setTokenHash(replacementHash);
+        replacement.setExpiresAt(replacementExpiresAt);
+        refreshTokenRepository.save(replacement);
+        return new RotationResult(userId, RotationStatus.ROTATED);
     }
 
     public Optional<RefreshTokenDtos.Response> findByHash(String tokenHash) {
@@ -81,7 +140,11 @@ public class RefreshTokenService {
     @Transactional
     public boolean revoke(String rawToken) {
         String tokenHash = hashToken(rawToken);
-        RefreshToken token = refreshTokenRepository.findByTokenHash(tokenHash)
+        Long userId = refreshTokenRepository.findUserIdByTokenHash(tokenHash)
+                .orElseThrow(() -> new ResourceNotFoundException("Refresh token", "provided token"));
+        userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", userId));
+        RefreshToken token = refreshTokenRepository.findByTokenHashForUpdate(tokenHash)
                 .orElseThrow(() -> new ResourceNotFoundException("Refresh token", "provided token"));
         if (token.getRevokedAt() != null) {
             return false;
@@ -92,11 +155,26 @@ public class RefreshTokenService {
     }
 
     @Transactional
-    public int revokeAllForUser(Long userId) {
-        if (!userRepository.existsById(userId)) {
-            throw new ResourceNotFoundException("User", userId);
+    public boolean revokeIfPresent(String rawToken) {
+        String tokenHash = hashToken(rawToken);
+        Optional<Long> userId = refreshTokenRepository.findUserIdByTokenHash(tokenHash);
+        if (userId.isEmpty()) {
+            return false;
         }
-        return refreshTokenRepository.revokeAllForUser(userId, Instant.now(clock));
+        userRepository.findByIdForUpdate(userId.get())
+                .orElseThrow(() -> new ResourceNotFoundException("User", userId.get()));
+        return revokeAllForLockedUser(userId.get(), Instant.now(clock)) > 0;
+    }
+
+    @Transactional
+    public int revokeAllForUser(Long userId) {
+        userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", userId));
+        return revokeAllForLockedUser(userId, Instant.now(clock));
+    }
+
+    private int revokeAllForLockedUser(Long userId, Instant revokedAt) {
+        return refreshTokenRepository.revokeAllForUser(userId, revokedAt);
     }
 
     private static String hashToken(String rawToken) {

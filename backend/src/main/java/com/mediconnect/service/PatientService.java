@@ -10,6 +10,7 @@ import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -26,19 +27,37 @@ public class PatientService {
     private final PatientProfileRepository patientProfileRepository;
     private final DoctorProfileRepository doctorProfileRepository;
     private final UserRepository userRepository;
+    private final CurrentUserService currentUserService;
 
     public PatientService(
             PatientProfileRepository patientProfileRepository,
             DoctorProfileRepository doctorProfileRepository,
-            UserRepository userRepository) {
+            UserRepository userRepository,
+            CurrentUserService currentUserService) {
         this.patientProfileRepository = patientProfileRepository;
         this.doctorProfileRepository = doctorProfileRepository;
         this.userRepository = userRepository;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional
     public PatientDtos.ProfileResponse createProfile(
             @NotNull Long userId, @Valid PatientDtos.ProfileRequest request) {
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, userId);
+        return createProfileForUser(userId, request);
+    }
+
+    @Transactional
+    public PatientDtos.ProfileResponse createProfileForRegistration(
+            @NotNull User user, @Valid PatientDtos.ProfileRequest request) {
+        if (user.getId() == null || user.getRole() != UserRole.PATIENT || !user.isActive()) {
+            throw new BusinessRuleException("An active, persisted PATIENT user is required for registration.");
+        }
+        return createProfileForUser(user.getId(), request);
+    }
+
+    private PatientDtos.ProfileResponse createProfileForUser(
+            Long userId, PatientDtos.ProfileRequest request) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", userId));
         if (user.getRole() != UserRole.PATIENT) {
@@ -61,12 +80,14 @@ public class PatientService {
     }
 
     public PatientDtos.ProfileResponse getById(@NotNull Long profileId) {
-        return patientProfileRepository.findById(profileId)
-                .map(PatientService::toResponse)
+        PatientProfile profile = patientProfileRepository.findById(profileId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile", profileId));
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, profile.getUser().getId());
+        return toResponse(profile);
     }
 
     public PatientDtos.ProfileResponse getByUserId(@NotNull Long userId) {
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, userId);
         return patientProfileRepository.findByUser_Id(userId)
                 .map(PatientService::toResponse)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile for user", userId));
@@ -77,6 +98,7 @@ public class PatientService {
             @NotNull Long profileId, @Valid PatientDtos.ProfileRequest request) {
         PatientProfile profile = patientProfileRepository.findById(profileId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile", profileId));
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, profile.getUser().getId());
         apply(profile, request);
         return toResponse(patientProfileRepository.save(profile));
     }

@@ -57,8 +57,21 @@ The controller calls a service; the service applies business rules and
 coordinates repositories inside the appropriate transaction. Repositories use
 JPA/Hibernate to access MySQL. The service returns a result that the controller
 maps to a response DTO and HTTP status. Shared exception handling and response
-types belong in `common` when introduced. Security filters will be added in a
-later milestone.
+types belong in `common` when introduced. Authentication uses stateless JWT
+access tokens, BCrypt password hashes, and the existing hashed refresh-token
+persistence.
+
+The public authentication endpoints are `POST /api/auth/register/patient`,
+`POST /api/auth/login`, `POST /api/auth/refresh`, and `POST /api/auth/logout`.
+Configure `JWT_SECRET` with at least 32 UTF-8 bytes; access-token lifetime
+defaults to 900 seconds and refresh-token lifetime to 2,592,000 seconds and
+can be overridden with `JWT_ACCESS_TOKEN_TTL_SECONDS` and
+`JWT_REFRESH_TOKEN_TTL_SECONDS`. Refresh credentials are high-entropy random
+values persisted only as SHA-256 hashes. Refresh is single-use: it revokes the
+presented token and issues a replacement. Reuse revokes all refresh sessions
+for that account. Logout also revokes all account refresh sessions so it
+serializes safely with rotation; already-issued access tokens remain valid
+until their short expiry.
 
 ## Suggested implementation order
 
@@ -72,16 +85,18 @@ later milestone.
 7. Administrative workflows and cross-feature integration.
 
 This order is a dependency guide, not a mandate to implement future features
-now. Authentication/security implementation is intentionally deferred.
+now.
 
 ## Service authorization boundary
 
-The current service layer does not authenticate callers or enforce owner/admin
-authorization. Service parameters that identify a target user or an acting user
-are internal service inputs, not proof of identity. Future controllers must
-obtain the authenticated identity from Spring Security's `SecurityContext` and
-pass it to the relevant service operation; they must never forward a
-client-supplied user ID as the authenticated actor. Before exposing these
-operations through controllers, add authorization checks for profile and
-notification ownership, doctor-only appointment/instruction operations, and
-admin-only user, specialist, and doctor-specialist management.
+Service parameters that identify a target user or an acting user are internal
+service inputs, not proof of identity. Controllers must obtain the
+authenticated identity from Spring Security's `SecurityContext` and pass it
+to the relevant service operation; they must never forward a client-supplied
+user ID as the authenticated actor. URL groups under `/api/admin/**`,
+`/api/doctor/**`, and `/api/patient/**` are restricted to their matching roles.
+Patient profile and appointment service operations enforce authenticated
+ownership, with administrator access where appropriate. Before exposing the
+remaining service operations through controllers, add authorization checks
+for notification ownership, doctor profile management, and admin-only user,
+specialist, and doctor-specialist management.

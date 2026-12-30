@@ -19,6 +19,8 @@ import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -44,6 +46,7 @@ public class AppointmentService {
     private final DoctorAvailabilityService availabilityService;
     private final AppointmentStatusHistoryService historyService;
     private final NotificationService notificationService;
+    private final CurrentUserService currentUserService;
     private final EntityManager entityManager;
     private final Clock clock;
 
@@ -55,6 +58,7 @@ public class AppointmentService {
             DoctorAvailabilityService availabilityService,
             AppointmentStatusHistoryService historyService,
             NotificationService notificationService,
+            CurrentUserService currentUserService,
             EntityManager entityManager,
             Clock clock) {
         this.appointmentRepository = appointmentRepository;
@@ -64,6 +68,7 @@ public class AppointmentService {
         this.availabilityService = availabilityService;
         this.historyService = historyService;
         this.notificationService = notificationService;
+        this.currentUserService = currentUserService;
         this.entityManager = entityManager;
         this.clock = clock;
     }
@@ -71,6 +76,8 @@ public class AppointmentService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AppointmentDtos.Response book(
             @NotNull Long patientUserId, @Valid AppointmentDtos.BookRequest request) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, patientUserId);
         DoctorProfile doctor = entityManager.find(
                 DoctorProfile.class, request.doctorId(), LockModeType.PESSIMISTIC_WRITE);
         if (doctor == null) {
@@ -111,7 +118,7 @@ public class AppointmentService {
         Appointment saved = appointmentRepository.saveAndFlush(appointment);
 
         historyService.recordStatusChange(
-                saved, null, AppointmentStatus.PENDING, patientUserId, "Appointment booked.");
+                saved, null, AppointmentStatus.PENDING, currentUser.userId(), "Appointment booked.");
         notifyAppointmentParties(
                 saved,
                 "APPOINTMENT_BOOKED",
@@ -121,13 +128,17 @@ public class AppointmentService {
     }
 
     public AppointmentDtos.Response getById(@NotNull Long appointmentId) {
-        return appointmentRepository.findById(appointmentId)
-                .map(AppointmentService::toResponse)
+        Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
+        currentUserService.requireAppointmentOwner(
+                appointment.getPatient().getUser().getId(),
+                appointment.getDoctor().getUser().getId());
+        return toResponse(appointment);
     }
 
     public Page<AppointmentDtos.Response> getByPatient(
             @NotNull Long patientUserId, @NotNull Pageable pageable) {
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, patientUserId);
         PatientProfile patient = patientProfileRepository.findByUser_Id(patientUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile for user", patientUserId));
         return appointmentRepository.findByPatient_IdOrderByStartAtDesc(patient.getId(), pageable)
@@ -136,19 +147,22 @@ public class AppointmentService {
 
     public Page<AppointmentDtos.Response> getByDoctor(
             @NotNull Long doctorProfileId, @NotNull Pageable pageable) {
-        requireDoctor(doctorProfileId);
+        DoctorProfile doctor = requireDoctor(doctorProfileId);
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.DOCTOR, doctor.getUser().getId());
         return appointmentRepository.findByDoctor_IdOrderByStartAtAsc(doctorProfileId, pageable)
                 .map(AppointmentService::toResponse);
     }
 
     public Page<AppointmentDtos.Response> getByStatus(
             @NotNull AppointmentStatus status, @NotNull Pageable pageable) {
+        currentUserService.requireAdmin();
         return appointmentRepository.findByStatusOrderByStartAtAsc(status, pageable)
                 .map(AppointmentService::toResponse);
     }
 
     public Page<AppointmentDtos.Response> getUpcomingForPatient(
             @NotNull Long patientUserId, @NotNull Pageable pageable) {
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.PATIENT, patientUserId);
         PatientProfile patient = patientProfileRepository.findByUser_Id(patientUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile for user", patientUserId));
         return appointmentRepository.findUpcomingForPatient(
@@ -158,7 +172,8 @@ public class AppointmentService {
 
     public Page<AppointmentDtos.Response> getUpcomingForDoctor(
             @NotNull Long doctorProfileId, @NotNull Pageable pageable) {
-        requireDoctor(doctorProfileId);
+        DoctorProfile doctor = requireDoctor(doctorProfileId);
+        currentUserService.requireRoleOwnerOrAdmin(UserRole.DOCTOR, doctor.getUser().getId());
         return appointmentRepository.findUpcomingForDoctor(
                         doctorProfileId, LocalDateTime.now(clock), pageable)
                 .map(AppointmentService::toResponse);
@@ -211,8 +226,10 @@ public class AppointmentService {
             AppointmentStatus newStatus,
             String reason,
             List<AppointmentStatus> allowedOldStatuses) {
+        AuthenticatedUser currentUser = currentUserService.requireActingUser(actingUserId);
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
+        requireTransitionOwner(currentUser, appointment, newStatus);
         entityManager.lock(appointment.getDoctor(), LockModeType.PESSIMISTIC_WRITE);
         entityManager.refresh(appointment);
 
@@ -239,6 +256,27 @@ public class AppointmentService {
                 "Appointment " + newStatus.name().toLowerCase(),
                 "The appointment status is now " + newStatus.name() + ".");
         return saved;
+    }
+
+    private static void requireTransitionOwner(
+            AuthenticatedUser actor, Appointment appointment, AppointmentStatus newStatus) {
+        if (actor.role() == UserRole.ADMIN) {
+            return;
+        }
+        Long patientUserId = appointment.getPatient().getUser().getId();
+        Long doctorUserId = appointment.getDoctor().getUser().getId();
+        boolean assignedPatient = actor.role() == UserRole.PATIENT
+                && Objects.equals(actor.userId(), patientUserId);
+        boolean assignedDoctor = actor.role() == UserRole.DOCTOR
+                && Objects.equals(actor.userId(), doctorUserId);
+        if (newStatus == AppointmentStatus.CANCELLED && (assignedPatient || assignedDoctor)) {
+            return;
+        }
+        if (newStatus != AppointmentStatus.CANCELLED && assignedDoctor) {
+            return;
+        }
+        throw new org.springframework.security.access.AccessDeniedException(
+                "The authenticated user cannot make this appointment status change.");
     }
 
     private void notifyAppointmentParties(

@@ -29,10 +29,13 @@ import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -78,7 +81,8 @@ class AppointmentServiceTest {
     void setUp() {
         service = new AppointmentService(
                 appointmentRepository, patientProfileRepository, doctorProfileRepository, userRepository,
-                availabilityService, historyService, notificationService, entityManager, CLOCK);
+                availabilityService, historyService, notificationService,
+                new CurrentUserService(), entityManager, CLOCK);
         doctor = org.mockito.Mockito.mock(DoctorProfile.class);
         patient = org.mockito.Mockito.mock(PatientProfile.class);
         doctorUser = org.mockito.Mockito.mock(User.class);
@@ -90,6 +94,7 @@ class AppointmentServiceTest {
         org.mockito.Mockito.lenient().when(doctor.getSpecialist()).thenReturn(specialist);
         org.mockito.Mockito.lenient().when(doctor.isAcceptingAppointments()).thenReturn(true);
         org.mockito.Mockito.lenient().when(doctorUser.getId()).thenReturn(20L);
+        org.mockito.Mockito.lenient().when(doctorUser.getRole()).thenReturn(UserRole.DOCTOR);
         org.mockito.Mockito.lenient().when(doctorUser.isActive()).thenReturn(true);
         org.mockito.Mockito.lenient().when(specialist.isActive()).thenReturn(true);
         org.mockito.Mockito.lenient().when(patient.getId()).thenReturn(30L);
@@ -97,6 +102,7 @@ class AppointmentServiceTest {
         org.mockito.Mockito.lenient().when(patientUser.getId()).thenReturn(40L);
         org.mockito.Mockito.lenient().when(patientUser.getRole()).thenReturn(UserRole.PATIENT);
         org.mockito.Mockito.lenient().when(patientUser.isActive()).thenReturn(true);
+        authenticate(40L, UserRole.PATIENT);
 
         org.mockito.Mockito.lenient().when(entityManager.find(
                 DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE)).thenReturn(doctor);
@@ -105,6 +111,11 @@ class AppointmentServiceTest {
         org.mockito.Mockito.lenient().when(availabilityService.getSlotDurationForAppointment(10L, START, END)).thenReturn(30);
         org.mockito.Mockito.lenient().when(appointmentRepository.saveAndFlush(any(Appointment.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -123,6 +134,18 @@ class AppointmentServiceTest {
         verify(historyService).recordStatusChange(
                 any(Appointment.class), eq(null), eq(AppointmentStatus.PENDING), eq(40L), any());
         verify(notificationService, org.mockito.Mockito.times(2)).create(any(NotificationDtos.CreateRequest.class));
+    }
+
+    @Test
+    void administratorBookingUsesAdminAsTheRecordedActor() {
+        authenticate(99L, UserRole.ADMIN);
+        when(appointmentRepository.countOverlappingPendingOrConfirmedAppointments(10L, START, END))
+                .thenReturn(0L);
+
+        service.book(40L, new AppointmentDtos.BookRequest(10L, START, END, "Checkup", null));
+
+        verify(historyService).recordStatusChange(
+                any(Appointment.class), eq(null), eq(AppointmentStatus.PENDING), eq(99L), any());
     }
 
     @Test
@@ -149,6 +172,7 @@ class AppointmentServiceTest {
 
     @Test
     void onlyAllowsConfiguredStatusTransitionsAndRecordsSuccessfulChange() {
+        authenticate(20L, UserRole.DOCTOR);
         Appointment appointment = new Appointment();
         appointment.setDoctor(doctor);
         appointment.setPatient(patient);
@@ -156,25 +180,25 @@ class AppointmentServiceTest {
         appointment.setEndAt(END);
         appointment.setStatus(AppointmentStatus.PENDING);
         when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
-        User actor = org.mockito.Mockito.mock(User.class);
-        when(actor.getId()).thenReturn(60L);
-        when(userRepository.findById(60L)).thenReturn(Optional.of(actor));
+        when(userRepository.findById(20L)).thenReturn(Optional.of(doctorUser));
 
-        AppointmentDtos.Response response = service.confirm(50L, 60L);
+        AppointmentDtos.Response response = service.confirm(50L, 20L);
 
         assertEquals(AppointmentStatus.CONFIRMED, response.status());
         verify(historyService).recordStatusChange(
-                appointment, AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED, 60L, null);
+                appointment, AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED, 20L, null);
     }
 
     @Test
     void rejectsInvalidTerminalStatusTransition() {
         Appointment appointment = new Appointment();
         appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
         appointment.setStatus(AppointmentStatus.PENDING);
         when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
 
-        assertThrows(BusinessRuleException.class, () -> service.complete(50L, 60L));
+        authenticate(20L, UserRole.DOCTOR);
+        assertThrows(BusinessRuleException.class, () -> service.complete(50L, 20L));
         verify(appointmentRepository, never()).saveAndFlush(any(Appointment.class));
     }
 
@@ -186,14 +210,52 @@ class AppointmentServiceTest {
         appointment.setStartAt(START);
         appointment.setEndAt(END);
         appointment.setStatus(AppointmentStatus.CONFIRMED);
-        User actor = org.mockito.Mockito.mock(User.class);
-        when(actor.getId()).thenReturn(60L);
+        when(userRepository.findById(40L)).thenReturn(Optional.of(patientUser));
         when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
-        when(userRepository.findById(60L)).thenReturn(Optional.of(actor));
 
-        AppointmentDtos.Response response = service.cancel(50L, 60L, "Patient request");
+        AppointmentDtos.Response response = service.cancel(50L, 40L, "Patient request");
 
         assertEquals(AppointmentStatus.CANCELLED, response.status());
         assertEquals("Patient request", response.cancellationReason());
+    }
+
+    @Test
+    void blocksPatientFromReadingOrChangingAnotherPatientsAppointment() {
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        PatientProfile otherPatient = org.mockito.Mockito.mock(PatientProfile.class);
+        User otherPatientUser = org.mockito.Mockito.mock(User.class);
+        when(otherPatient.getUser()).thenReturn(otherPatientUser);
+        when(otherPatientUser.getId()).thenReturn(41L);
+        appointment.setPatient(otherPatient);
+        appointment.setStatus(AppointmentStatus.PENDING);
+        when(appointmentRepository.findById(50L)).thenReturn(Optional.of(appointment));
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getById(50L));
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.cancel(50L, 40L, "Not my appointment"));
+    }
+
+    @Test
+    void administratorCanQueryAcrossAppointments() {
+        authenticate(99L, UserRole.ADMIN);
+        when(appointmentRepository.findByStatusOrderByStartAtAsc(
+                org.mockito.ArgumentMatchers.eq(AppointmentStatus.PENDING),
+                org.mockito.ArgumentMatchers.any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        assertEquals(0, service.getByStatus(AppointmentStatus.PENDING, Pageable.unpaged()).getTotalElements());
+    }
+
+    private static void authenticate(Long userId, UserRole role) {
+        AuthenticatedUser principal = new AuthenticatedUser(userId, role.name().toLowerCase() + "@example.test", role);
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                principal, null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_" + role.name())));
+        var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        org.springframework.security.core.context.SecurityContextHolder.setContext(context);
     }
 }

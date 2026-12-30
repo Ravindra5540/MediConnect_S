@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.dto.AppointmentDtos;
+import com.mediconnect.entity.enums.UserRole;
+import com.mediconnect.security.AuthenticatedUser;
 import com.mediconnect.service.AppointmentService;
 
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +32,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -37,7 +42,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
         "spring.flyway.enabled=false",
-        "spring.jpa.hibernate.ddl-auto=none"
+        "spring.jpa.hibernate.ddl-auto=none",
+        "security.jwt.secret=a-test-signing-key-with-at-least-32-bytes"
 })
 class AppointmentBookingConcurrencyIT {
 
@@ -280,8 +286,10 @@ class AppointmentBookingConcurrencyIT {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("Booking worker was interrupted.", exception);
                 }
-                return appointmentService.book(patientUserId, new AppointmentDtos.BookRequest(
-                        doctorProfileId, requestedStart, requestedEnd, "Concurrency integration test", null));
+                return asPatient(patientUserId, () -> appointmentService.book(
+                        patientUserId, new AppointmentDtos.BookRequest(
+                                doctorProfileId, requestedStart, requestedEnd,
+                                "Concurrency integration test", null)));
             });
             return new BookingAttempt(response, null, null);
         } catch (BusinessRuleException exception) {
@@ -306,6 +314,25 @@ class AppointmentBookingConcurrencyIT {
 
     private void assertNoRows(String sql, Object... parameters) {
         assertEquals(0L, jdbcTemplate.queryForObject(sql, Long.class, parameters));
+    }
+
+    private static <T> T asPatient(Long userId, java.util.concurrent.Callable<T> operation) {
+        var context = SecurityContextHolder.createEmptyContext();
+        AuthenticatedUser principal = new AuthenticatedUser(
+                userId, "integration-patient@example.test", UserRole.PATIENT);
+        context.setAuthentication(new UsernamePasswordAuthenticationToken(
+                principal, null, List.of(new SimpleGrantedAuthority("ROLE_PATIENT"))));
+        SecurityContextHolder.setContext(context);
+        try {
+            return operation.call();
+        } catch (Exception exception) {
+            if (exception instanceof RuntimeException runtimeException) {
+                throw runtimeException;
+            }
+            throw new IllegalStateException(exception);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     private record BookingAttempt(

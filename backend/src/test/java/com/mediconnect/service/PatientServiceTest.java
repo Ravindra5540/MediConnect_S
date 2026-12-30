@@ -17,7 +17,10 @@ import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -33,9 +36,15 @@ class PatientServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
     @Test
     void createsProfileOnlyForActivePatientWithoutAnotherProfile() {
-        PatientService service = new PatientService(patientRepository, doctorRepository, userRepository);
+        PatientService service = service();
+        authenticate(4L, UserRole.PATIENT);
         User user = org.mockito.Mockito.mock(User.class);
         when(user.getRole()).thenReturn(UserRole.PATIENT);
         when(user.isActive()).thenReturn(true);
@@ -53,13 +62,12 @@ class PatientServiceTest {
 
     @Test
     void rejectsDoctorRoleAndDuplicateProfile() {
-        PatientService service = new PatientService(patientRepository, doctorRepository, userRepository);
-        User doctor = org.mockito.Mockito.mock(User.class);
-        when(doctor.getRole()).thenReturn(UserRole.DOCTOR);
-        when(userRepository.findById(9L)).thenReturn(Optional.of(doctor));
-        assertThrows(BusinessRuleException.class, () -> service.createProfile(
+        PatientService service = service();
+        authenticate(9L, UserRole.DOCTOR);
+        assertThrows(org.springframework.security.access.AccessDeniedException.class, () -> service.createProfile(
                 9L, new PatientDtos.ProfileRequest("Name", "123", null, null, null)));
 
+        authenticate(10L, UserRole.PATIENT);
         User patient = org.mockito.Mockito.mock(User.class);
         when(patient.getRole()).thenReturn(UserRole.PATIENT);
         when(patient.isActive()).thenReturn(true);
@@ -67,5 +75,37 @@ class PatientServiceTest {
         when(patientRepository.findByUser_Id(10L)).thenReturn(Optional.of(new PatientProfile()));
         assertThrows(ConflictException.class, () -> service.createProfile(
                 10L, new PatientDtos.ProfileRequest("Name", "123", null, null, null)));
+    }
+
+    @Test
+    void blocksAccessToAnotherPatientsProfileButAllowsAdminAccess() {
+        PatientService service = service();
+        PatientProfile profile = new PatientProfile();
+        User owner = org.mockito.Mockito.mock(User.class);
+        when(owner.getId()).thenReturn(10L);
+        profile.setUser(owner);
+        when(patientRepository.findById(15L)).thenReturn(Optional.of(profile));
+
+        authenticate(11L, UserRole.PATIENT);
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getById(15L));
+
+        authenticate(99L, UserRole.ADMIN);
+        assertEquals(10L, service.getById(15L).userId());
+    }
+
+    private PatientService service() {
+        return new PatientService(patientRepository, doctorRepository, userRepository, new CurrentUserService());
+    }
+
+    private static void authenticate(Long userId, UserRole role) {
+        AuthenticatedUser principal = new AuthenticatedUser(userId, role.name().toLowerCase() + "@example.test", role);
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                principal, null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_" + role.name())));
+        var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        org.springframework.security.core.context.SecurityContextHolder.setContext(context);
     }
 }

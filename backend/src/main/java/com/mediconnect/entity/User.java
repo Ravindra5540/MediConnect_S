@@ -38,7 +38,7 @@ public class User extends AuditedEntity {
     @Column(name = "is_active", nullable = false)
     private boolean active = true;
 
-    protected User() {
+    public User() {
     }
 
     public String getEmail() {
