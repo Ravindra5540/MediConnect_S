@@ -22,6 +22,7 @@ import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.AvailabilityException;
 import com.mediconnect.entity.DoctorAvailability;
 import com.mediconnect.entity.DoctorProfile;
+import com.mediconnect.entity.Specialist;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AvailabilityExceptionType;
 import com.mediconnect.entity.enums.AppointmentStatus;
@@ -206,6 +207,54 @@ class DoctorAvailabilityServiceTest {
     }
 
     @Test
+    void patientSlotSearchExcludesReservedIntervalsAndOnlyReturnsFutureSlots() {
+        DoctorAvailabilityService service = patientAvailabilityService();
+        LocalDate date = LocalDate.of(2026, 12, 28);
+        DoctorAvailability schedule = new DoctorAvailability();
+        schedule.setStartTime(LocalTime.of(10, 0));
+        schedule.setEndTime(LocalTime.of(11, 0));
+        schedule.setSlotDurationMinutes(30);
+        schedule.setActive(true);
+        Appointment reserved = new Appointment();
+        reserved.setStartAt(date.atTime(10, 30));
+        reserved.setEndAt(date.atTime(11, 0));
+        when(exceptionRepository.findByDoctor_IdAndExceptionDate(10L, date))
+                .thenReturn(Optional.empty());
+        when(availabilityRepository.findByDoctor_IdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(10L, 1))
+                .thenReturn(List.of(schedule));
+        when(appointmentRepository.findReservedAppointmentsForDoctorOnDate(
+                10L, date.atStartOfDay(), date.plusDays(1).atStartOfDay()))
+                .thenReturn(List.of(reserved));
+
+        List<AvailabilityDtos.AvailableSlotResponse> slots =
+                service.getAvailableSlotsForPatients(10L, date);
+
+        assertEquals(1, slots.size());
+        assertEquals(date.atTime(10, 0), slots.getFirst().startAt());
+        assertEquals(date.atTime(10, 30), slots.getFirst().endAt());
+    }
+
+    @Test
+    void unavailableDatesExposeNoBookableSlots() {
+        DoctorAvailabilityService service = patientAvailabilityService();
+        LocalDate date = LocalDate.of(2026, 12, 29);
+        AvailabilityException exception = new AvailabilityException();
+        exception.setExceptionType(AvailabilityExceptionType.UNAVAILABLE);
+        when(exceptionRepository.findByDoctor_IdAndExceptionDate(10L, date))
+                .thenReturn(Optional.of(exception));
+
+        assertEquals(List.of(), service.getAvailableSlotsForPatients(10L, date));
+    }
+
+    @Test
+    void rejectsPastDateSlotSearch() {
+        DoctorAvailabilityService service = patientAvailabilityService();
+
+        assertThrows(BusinessRuleException.class, () -> service.getAvailableSlotsForPatients(
+                10L, LocalDate.of(2026, 12, 27)));
+    }
+
+    @Test
     void weeklyUpdateCannotInvalidateAnExistingReservedAppointment() {
         DoctorAvailabilityService service = service();
         DoctorAvailability schedule = weeklySchedule(5L);
@@ -271,6 +320,23 @@ class DoctorAvailabilityServiceTest {
         schedule.setSlotDurationMinutes(30);
         schedule.setActive(true);
         return schedule;
+    }
+
+    private DoctorAvailabilityService patientAvailabilityService() {
+        User doctorUser = org.mockito.Mockito.mock(User.class);
+        Specialist specialist = org.mockito.Mockito.mock(Specialist.class);
+        ownerProfile = org.mockito.Mockito.mock(DoctorProfile.class);
+        when(ownerProfile.getUser()).thenReturn(doctorUser);
+        when(ownerProfile.getSpecialist()).thenReturn(specialist);
+        when(ownerProfile.isAcceptingAppointments()).thenReturn(true);
+        when(doctorUser.isActive()).thenReturn(true);
+        when(specialist.isActive()).thenReturn(true);
+        when(doctorRepository.findWithAccountAndSpecialistById(10L))
+                .thenReturn(Optional.of(ownerProfile));
+        authenticate(40L, UserRole.PATIENT);
+        return new DoctorAvailabilityService(
+                availabilityRepository, exceptionRepository, doctorRepository, appointmentRepository,
+                entityManager, CLOCK, new CurrentUserService());
     }
 
     private Appointment reservedAppointment() {

@@ -96,10 +96,10 @@ to the relevant service operation; they must never forward a client-supplied
 user ID as the authenticated actor. URL groups under `/api/admin/**`,
 `/api/doctor/**`, and `/api/patient/**` are restricted to their matching roles.
 Patient profile and appointment service operations enforce authenticated
-ownership, with administrator access where appropriate. Before exposing the
-remaining service operations through controllers, add authorization checks
-for notification ownership, doctor profile management, and admin-only user,
-specialist, and doctor-specialist management.
+ownership, with administrator access where appropriate. Patient-facing
+instruction and notification operations also enforce ownership in the service
+layer. Discovery endpoints expose only active specialists and doctors that are
+active and accepting appointments.
 
 ## Admin API
 
@@ -113,3 +113,20 @@ system-wide views with optional status and start-time range filters. Responses
 use DTOs and do not include password hashes or refresh-token data. Admin doctor
 creation stores a BCrypt password hash and creates the account and profile
 within one transaction.
+
+## Patient API
+
+The Patient API is rooted at `/api/patient/**` and requires the `PATIENT` role.
+It provides self-profile updates, password changes, a patient dashboard,
+active specialist and bookable-doctor discovery, available-slot lookup,
+appointment booking/history/detail/cancellation, appointment instructions,
+and in-app notification access. Patient identity is taken from the authenticated
+principal for all self-service operations; booking requests contain no
+patient-supplied account identity or contact fields.
+
+Appointment booking delegates to the existing `AppointmentService` transaction:
+it locks the doctor row, validates the requested slot and rechecks overlaps
+against `PENDING` and `CONFIRMED` appointments before inserting the booking.
+Displayed availability is advisory and is validated again when a booking is
+submitted. Password changes verify the current password, store a BCrypt hash,
+and revoke the patient's refresh-token sessions.

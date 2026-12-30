@@ -15,6 +15,7 @@ import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
+import com.mediconnect.repository.SpecialistRepository;
 import com.mediconnect.repository.UserRepository;
 import com.mediconnect.security.AuthenticatedUser;
 import com.mediconnect.security.CurrentUserService;
@@ -34,6 +35,12 @@ class PatientServiceTest {
     private DoctorProfileRepository doctorRepository;
     @Mock
     private UserRepository userRepository;
+    @Mock
+    private SpecialistRepository specialistRepository;
+    @Mock
+    private DoctorService doctorService;
+    @Mock
+    private DoctorAvailabilityService doctorAvailabilityService;
 
     @AfterEach
     void clearAuthentication() {
@@ -93,8 +100,42 @@ class PatientServiceTest {
         assertEquals(10L, service.getById(15L).userId());
     }
 
+    @Test
+    void currentPatientCanViewAndUpdateOnlyTheirOwnProfile() {
+        PatientService service = service();
+        authenticate(10L, UserRole.PATIENT);
+        User user = org.mockito.Mockito.mock(User.class);
+        when(user.getId()).thenReturn(10L);
+        when(user.getEmail()).thenReturn("patient@example.test");
+        PatientProfile profile = new PatientProfile();
+        profile.setUser(user);
+        profile.setFullName("Before");
+        profile.setPhone("555-0101");
+        when(patientRepository.findByUser_Id(10L)).thenReturn(Optional.of(profile));
+        when(patientRepository.save(profile)).thenReturn(profile);
+
+        assertEquals("patient@example.test", service.getCurrentProfile().email());
+        PatientDtos.ProfileResponse updated = service.updateCurrentProfile(
+                new PatientDtos.ProfileRequest("After", "555-0102", "Other", null, "New address"));
+
+        assertEquals("After", updated.fullName());
+        assertEquals("Other", profile.getGender());
+        verify(patientRepository).save(profile);
+    }
+
+    @Test
+    void doctorCannotUsePatientDiscoveryOperations() {
+        PatientService service = service();
+        authenticate(20L, UserRole.DOCTOR);
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getAvailableSpecialists(org.springframework.data.domain.Pageable.unpaged()));
+    }
+
     private PatientService service() {
-        return new PatientService(patientRepository, doctorRepository, userRepository, new CurrentUserService());
+        return new PatientService(
+                patientRepository, doctorRepository, specialistRepository,
+                doctorService, doctorAvailabilityService, userRepository, new CurrentUserService());
     }
 
     private static void authenticate(Long userId, UserRole role) {

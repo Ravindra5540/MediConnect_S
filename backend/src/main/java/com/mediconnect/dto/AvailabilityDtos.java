@@ -2,6 +2,7 @@ package com.mediconnect.dto;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 import com.mediconnect.entity.enums.AvailabilityExceptionType;
@@ -34,6 +35,9 @@ public final class AvailabilityDtos {
             boolean active,
             Instant createdAt,
             Instant updatedAt) {
+    }
+
+    public record AvailableSlotResponse(LocalDateTime startAt, LocalDateTime endAt) {
     }
 
     public record StatusRequest(@NotNull Boolean active) {

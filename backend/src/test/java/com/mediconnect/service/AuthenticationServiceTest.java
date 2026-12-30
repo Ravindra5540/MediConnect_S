@@ -18,9 +18,12 @@ import com.mediconnect.dto.RefreshTokenDtos;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 import com.mediconnect.security.JwtService;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -44,6 +47,11 @@ class AuthenticationServiceTest {
     private JwtService jwtService;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
 
     @Test
     void registrationCreatesOnlyPatientWithBcryptAndStoredRefreshToken() {
@@ -134,6 +142,41 @@ class AuthenticationServiceTest {
         verify(refreshTokenService).revokeIfPresent("valid-refresh");
     }
 
+    @Test
+    void patientPasswordChangeHashesNewPasswordAndRevokesRefreshSessions() {
+        AuthenticationService service = service();
+        User patient = new User();
+        patient.setEmail("patient@example.com");
+        patient.setRole(UserRole.PATIENT);
+        patient.setPasswordHash(passwordEncoder.encode("old-correct-password"));
+        org.springframework.test.util.ReflectionTestUtils.setField(patient, "id", 45L);
+        when(userRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(patient));
+        authenticatePatient(45L);
+
+        service.changePatientPassword(new AuthDtos.ChangePasswordRequest(
+                "old-correct-password", "new-correct-password"));
+
+        org.junit.jupiter.api.Assertions.assertTrue(
+                passwordEncoder.matches("new-correct-password", patient.getPasswordHash()));
+        verify(userRepository).saveAndFlush(patient);
+        verify(refreshTokenService).revokeAllForUser(45L);
+    }
+
+    @Test
+    void passwordChangeRejectsWrongCurrentPasswordWithoutRevokingSessions() {
+        AuthenticationService service = service();
+        User patient = new User();
+        patient.setRole(UserRole.PATIENT);
+        patient.setPasswordHash(passwordEncoder.encode("old-correct-password"));
+        when(userRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(patient));
+        authenticatePatient(45L);
+
+        assertThrows(ResponseStatusException.class, () -> service.changePatientPassword(
+                new AuthDtos.ChangePasswordRequest("wrong-password", "new-correct-password")));
+        org.mockito.Mockito.verify(refreshTokenService, org.mockito.Mockito.never())
+                .revokeAllForUser(any());
+    }
+
     private AuthenticationService service() {
         return new AuthenticationService(
                 userRepository,
@@ -141,8 +184,19 @@ class AuthenticationServiceTest {
                 passwordEncoder,
                 refreshTokenService,
                 jwtService,
+                new CurrentUserService(),
                 CLOCK,
                 86_400L);
+    }
+
+    private static void authenticatePatient(Long userId) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, "patient@example.com", UserRole.PATIENT),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_PATIENT")));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
     }
 
     private static AuthDtos.PatientRegistrationRequest registration() {

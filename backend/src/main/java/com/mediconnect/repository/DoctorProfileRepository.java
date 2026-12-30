@@ -36,6 +36,9 @@ public interface DoctorProfileRepository extends JpaRepository<DoctorProfile, Lo
 
     boolean existsBySpecialist_Id(Long specialistId);
 
+    long countBySpecialist_IdAndSpecialist_ActiveTrueAndUser_ActiveTrueAndAcceptingAppointmentsTrue(
+            Long specialistId);
+
     @EntityGraph(attributePaths = "specialist")
     Page<DoctorProfile> findBySpecialist_IdAndSpecialist_ActiveTrueAndUser_ActiveTrueAndAcceptingAppointmentsTrue(
             Long specialistId, Pageable pageable);

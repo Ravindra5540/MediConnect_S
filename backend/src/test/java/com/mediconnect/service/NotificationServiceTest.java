@@ -16,7 +16,11 @@ import com.mediconnect.entity.User;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.NotificationRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.entity.enums.UserRole;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -35,10 +39,15 @@ class NotificationServiceTest {
     @Mock
     private AppointmentRepository appointmentRepository;
 
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
     @Test
     void marksNotificationReadOnceWithIstClockInstant() {
         NotificationService service = new NotificationService(
-                notificationRepository, userRepository, appointmentRepository, CLOCK);
+                notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
         Notification notification = new Notification();
         User user = org.mockito.Mockito.mock(User.class);
         when(user.getId()).thenReturn(7L);
@@ -56,10 +65,38 @@ class NotificationServiceTest {
     @Test
     void bulkMarksOnlyUnreadNotificationsForRequestedUser() {
         NotificationService service = new NotificationService(
-                notificationRepository, userRepository, appointmentRepository, CLOCK);
+                notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
         when(notificationRepository.markAllAsReadForUser(7L, CLOCK.instant())).thenReturn(3);
 
         org.junit.jupiter.api.Assertions.assertEquals(3, service.markAllAsRead(7L));
         verify(notificationRepository).markAllAsReadForUser(7L, CLOCK.instant());
+    }
+
+    @Test
+    void patientCannotMarkAnotherUsersNotificationAsRead() {
+        NotificationService service = new NotificationService(
+                notificationRepository, userRepository, appointmentRepository, new CurrentUserService(), CLOCK);
+        User owner = org.mockito.Mockito.mock(User.class);
+        when(owner.getId()).thenReturn(8L);
+        Notification notification = new Notification();
+        notification.setUser(owner);
+        when(notificationRepository.findById(9L)).thenReturn(Optional.of(notification));
+        authenticatePatient(7L);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                org.springframework.security.access.AccessDeniedException.class,
+                () -> service.markCurrentPatientNotificationAsRead(9L));
+        org.mockito.Mockito.verify(notificationRepository, org.mockito.Mockito.never())
+                .save(notification);
+    }
+
+    private static void authenticatePatient(Long userId) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, "patient@example.test", UserRole.PATIENT),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_PATIENT")));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
     }
 }

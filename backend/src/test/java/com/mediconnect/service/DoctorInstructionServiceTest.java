@@ -14,9 +14,11 @@ import java.util.Optional;
 
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.dto.DoctorInstructionDtos;
+import com.mediconnect.dto.PatientDtos;
 import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.DoctorInstruction;
+import com.mediconnect.entity.PatientProfile;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AppointmentStatus;
 import com.mediconnect.entity.enums.UserRole;
@@ -82,6 +84,45 @@ class DoctorInstructionServiceTest {
         verify(userRepository, never()).findById(any());
     }
 
+    @Test
+    void patientCanReadOnlyInstructionsForTheirOwnAppointment() {
+        DoctorInstructionService service = new DoctorInstructionService(
+                instructionRepository, appointmentRepository, userRepository, CLOCK, new CurrentUserService());
+        User patientUser = org.mockito.Mockito.mock(User.class);
+        when(patientUser.getId()).thenReturn(30L);
+        PatientProfile patient = new PatientProfile();
+        patient.setUser(patientUser);
+        Appointment appointment = new Appointment();
+        appointment.setPatient(patient);
+        when(appointmentRepository.findWithParticipantsById(3L)).thenReturn(Optional.of(appointment));
+        DoctorInstruction instruction = new DoctorInstruction();
+        instruction.setInstructionText("Bring previous reports.");
+        when(instructionRepository.findByAppointment_Id(3L)).thenReturn(Optional.of(instruction));
+        authenticatePatient(30L);
+
+        PatientDtos.InstructionResponse response = service.getForCurrentPatient(3L);
+
+        org.junit.jupiter.api.Assertions.assertEquals("Bring previous reports.", response.instructionText());
+    }
+
+    @Test
+    void patientCannotReadAnotherPatientsInstructions() {
+        DoctorInstructionService service = new DoctorInstructionService(
+                instructionRepository, appointmentRepository, userRepository, CLOCK, new CurrentUserService());
+        User owner = org.mockito.Mockito.mock(User.class);
+        when(owner.getId()).thenReturn(31L);
+        PatientProfile patient = new PatientProfile();
+        patient.setUser(owner);
+        Appointment appointment = new Appointment();
+        appointment.setPatient(patient);
+        when(appointmentRepository.findWithParticipantsById(3L)).thenReturn(Optional.of(appointment));
+        authenticatePatient(30L);
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getForCurrentPatient(3L));
+        verify(instructionRepository, never()).findByAppointment_Id(3L);
+    }
+
     private static DoctorProfile doctorForUser(Long id) {
         DoctorProfile doctor = new DoctorProfile();
         User user = org.mockito.Mockito.mock(User.class);
@@ -96,6 +137,16 @@ class DoctorInstructionServiceTest {
                 null,
                 java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
                         "ROLE_DOCTOR")));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
+    }
+
+    private static void authenticatePatient(Long userId) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, "patient@example.com", UserRole.PATIENT),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_PATIENT")));
         org.springframework.security.core.context.SecurityContextHolder.getContext()
                 .setAuthentication(authentication);
     }

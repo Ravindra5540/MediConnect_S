@@ -28,6 +28,11 @@ public final class AuthDtos {
     public record LogoutRequest(@NotBlank String refreshToken) {
     }
 
+    public record ChangePasswordRequest(
+            @NotBlank String currentPassword,
+            @NotBlank @Size(min = 12, max = 72) String newPassword) {
+    }
+
     public record TokenResponse(
             String accessToken,
             String refreshToken,

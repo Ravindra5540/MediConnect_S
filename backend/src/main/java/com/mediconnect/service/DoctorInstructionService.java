@@ -8,6 +8,7 @@ import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.DoctorInstructionDtos;
+import com.mediconnect.dto.PatientDtos;
 import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.DoctorInstruction;
 import com.mediconnect.entity.User;
@@ -88,6 +89,26 @@ public class DoctorInstructionService {
         requireAssignedDoctor(appointment);
         return instructionRepository.findByAppointment_Id(appointmentId)
                 .map(DoctorInstructionService::toResponse)
+                .orElseThrow(() -> new ResourceNotFoundException("Doctor instruction", appointmentId));
+    }
+
+    public PatientDtos.InstructionResponse getForCurrentPatient(@NotNull Long appointmentId) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.PATIENT) {
+            throw new AccessDeniedException("Patient instruction access is restricted to patients.");
+        }
+        Appointment appointment = appointmentRepository.findWithParticipantsById(appointmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
+        if (!Objects.equals(currentUser.userId(), appointment.getPatient().getUser().getId())) {
+            throw new AccessDeniedException("The authenticated patient cannot access these instructions.");
+        }
+        return instructionRepository.findByAppointment_Id(appointmentId)
+                .map(instruction -> new PatientDtos.InstructionResponse(
+                        instruction.getId(),
+                        appointmentId,
+                        instruction.getInstructionText(),
+                        instruction.getCreatedAt(),
+                        instruction.getUpdatedAt()))
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor instruction", appointmentId));
     }
 

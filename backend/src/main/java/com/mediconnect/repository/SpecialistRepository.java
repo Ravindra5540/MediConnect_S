@@ -23,5 +23,7 @@ public interface SpecialistRepository extends JpaRepository<Specialist, Long> {
 
     boolean existsByName(String name);
 
+    Page<Specialist> findByActiveTrue(Pageable pageable);
+
     Page<Specialist> findByNameContainingIgnoreCase(String name, Pageable pageable);
 }

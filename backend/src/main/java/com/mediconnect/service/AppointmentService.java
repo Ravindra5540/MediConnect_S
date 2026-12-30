@@ -11,6 +11,7 @@ import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.AppointmentDtos;
 import com.mediconnect.dto.DoctorDtos;
 import com.mediconnect.dto.NotificationDtos;
+import com.mediconnect.dto.PatientDtos;
 import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.PatientProfile;
@@ -30,6 +31,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -129,6 +131,14 @@ public class AppointmentService {
         return toResponse(saved);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public PatientDtos.AppointmentResponse bookForCurrentPatient(
+            @Valid AppointmentDtos.BookRequest request) {
+        Long patientUserId = requireCurrentPatientUser().userId();
+        AppointmentDtos.Response booked = book(patientUserId, request);
+        return getCurrentPatientAppointment(booked.id());
+    }
+
     public AppointmentDtos.Response getById(@NotNull Long appointmentId) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
@@ -145,6 +155,71 @@ public class AppointmentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Patient profile for user", patientUserId));
         return appointmentRepository.findByPatient_IdOrderByStartAtDesc(patient.getId(), pageable)
                 .map(AppointmentService::toResponse);
+    }
+
+    public PatientDtos.DashboardResponse getPatientDashboard() {
+        PatientProfile patient = requireCurrentPatientProfile();
+        Long patientId = patient.getId();
+        LocalDateTime now = LocalDateTime.now(clock);
+        PatientDtos.AppointmentResponse upcoming = appointmentRepository.findUpcomingForPatient(
+                        patientId, now, PageRequest.of(0, 1))
+                .stream()
+                .findFirst()
+                .map(AppointmentService::toPatientResponse)
+                .orElse(null);
+        List<PatientDtos.AppointmentResponse> recent = appointmentRepository
+                .findTop5ByPatient_IdOrderByCreatedAtDescIdDesc(patientId)
+                .stream()
+                .map(AppointmentService::toPatientResponse)
+                .toList();
+        return new PatientDtos.DashboardResponse(
+                "Welcome, " + patient.getFullName(),
+                true,
+                upcoming,
+                appointmentRepository.countByPatient_IdAndStatus(patientId, AppointmentStatus.PENDING),
+                appointmentRepository.countByPatient_IdAndStatus(patientId, AppointmentStatus.CONFIRMED),
+                appointmentRepository.countByPatient_IdAndStatus(patientId, AppointmentStatus.COMPLETED),
+                recent);
+    }
+
+    public Page<PatientDtos.AppointmentResponse> getCurrentPatientAppointments(
+            AppointmentStatus status, LocalDate from, LocalDate to, Pageable pageable) {
+        PatientProfile patient = requireCurrentPatientProfile();
+        if (from != null && to != null && to.isBefore(from)) {
+            throw new BusinessRuleException("The appointment date range end cannot precede its start.");
+        }
+        LocalDateTime fromDateTime = from == null ? null : from.atStartOfDay();
+        LocalDateTime toExclusive = to == null ? null : to.plusDays(1).atStartOfDay();
+        return appointmentRepository.findForPatient(
+                        patient.getId(), status, fromDateTime, toExclusive, pageable)
+                .map(AppointmentService::toPatientResponse);
+    }
+
+    public Page<PatientDtos.AppointmentResponse> getCurrentPatientUpcomingAppointments(
+            Pageable pageable) {
+        PatientProfile patient = requireCurrentPatientProfile();
+        return appointmentRepository.findUpcomingForPatient(
+                        patient.getId(), LocalDateTime.now(clock), pageable)
+                .map(AppointmentService::toPatientResponse);
+    }
+
+    public PatientDtos.AppointmentResponse getCurrentPatientAppointment(@NotNull Long appointmentId) {
+        AuthenticatedUser currentUser = requireCurrentPatientUser();
+        Appointment appointment = appointmentRepository.findWithParticipantsById(appointmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
+        if (!Objects.equals(currentUser.userId(), appointment.getPatient().getUser().getId())) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "The authenticated patient cannot access this appointment.");
+        }
+        return toPatientResponse(appointment);
+    }
+
+    @Transactional
+    public PatientDtos.AppointmentResponse cancelForCurrentPatient(
+            @NotNull Long appointmentId, @NotNull String reason) {
+        Long patientUserId = requireCurrentPatientUser().userId();
+        cancel(appointmentId, patientUserId, reason);
+        return getCurrentPatientAppointment(appointmentId);
     }
 
     public Page<AppointmentDtos.Response> getByDoctor(
@@ -397,6 +472,22 @@ public class AppointmentService {
         return currentUser;
     }
 
+    private AuthenticatedUser requireCurrentPatientUser() {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.PATIENT) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "This operation is restricted to patients.");
+        }
+        return currentUser;
+    }
+
+    private PatientProfile requireCurrentPatientProfile() {
+        AuthenticatedUser currentUser = requireCurrentPatientUser();
+        return patientProfileRepository.findByUser_Id(currentUser.userId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Patient profile for user", currentUser.userId()));
+    }
+
     private static void validateAppointmentDateRange(LocalDateTime from, LocalDateTime to) {
         if (from != null && to != null && to.isBefore(from)) {
             throw new BusinessRuleException("The appointment date range end cannot precede its start.");
@@ -437,5 +528,27 @@ public class AppointmentService {
                         appointment.getPatient().getId(),
                         appointment.getPatient().getFullName(),
                         appointment.getPatient().getPhone()));
+    }
+
+    private static PatientDtos.AppointmentResponse toPatientResponse(Appointment appointment) {
+        DoctorProfile doctor = appointment.getDoctor();
+        return new PatientDtos.AppointmentResponse(
+                appointment.getId(),
+                new PatientDtos.AppointmentDoctorSummary(
+                        doctor.getId(),
+                        doctor.getFullName(),
+                        doctor.getQualification(),
+                        doctor.getSpecialist().getName(),
+                        doctor.getConsultationFee(),
+                        doctor.getProfileImageUrl()),
+                appointment.getStartAt(),
+                appointment.getEndAt(),
+                appointment.getStatus(),
+                appointment.getReasonForVisit(),
+                appointment.getPatientNotes(),
+                appointment.getRejectionReason(),
+                appointment.getCancellationReason(),
+                appointment.getCreatedAt(),
+                appointment.getUpdatedAt());
     }
 }

@@ -30,4 +30,7 @@ public final class NotificationDtos {
             Instant createdAt,
             Instant readAt) {
     }
+
+    public record MarkAllReadResponse(int updatedCount) {
+    }
 }

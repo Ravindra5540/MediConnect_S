@@ -15,6 +15,8 @@ import com.mediconnect.dto.UserDtos;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 import com.mediconnect.security.JwtService;
 
 import jakarta.validation.Valid;
@@ -23,6 +25,7 @@ import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +42,7 @@ public class AuthenticationService {
     private final PasswordEncoder passwordEncoder;
     private final RefreshTokenService refreshTokenService;
     private final JwtService jwtService;
+    private final CurrentUserService currentUserService;
     private final Clock clock;
     private final long refreshTokenTtlSeconds;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -49,6 +53,7 @@ public class AuthenticationService {
             PasswordEncoder passwordEncoder,
             RefreshTokenService refreshTokenService,
             JwtService jwtService,
+            CurrentUserService currentUserService,
             Clock clock,
             @Value("${security.jwt.refresh-token-ttl-seconds:2592000}") long refreshTokenTtlSeconds) {
         if (refreshTokenTtlSeconds <= 0) {
@@ -59,6 +64,7 @@ public class AuthenticationService {
         this.passwordEncoder = passwordEncoder;
         this.refreshTokenService = refreshTokenService;
         this.jwtService = jwtService;
+        this.currentUserService = currentUserService;
         this.clock = clock;
         this.refreshTokenTtlSeconds = refreshTokenTtlSeconds;
     }
@@ -125,6 +131,30 @@ public class AuthenticationService {
     @Transactional
     public void logout(@Valid AuthDtos.LogoutRequest request) {
         refreshTokenService.revokeIfPresent(request.refreshToken());
+    }
+
+    @Transactional
+    public void changePatientPassword(@Valid AuthDtos.ChangePasswordRequest request) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.PATIENT) {
+            throw new AccessDeniedException("Password changes through this endpoint are restricted to patients.");
+        }
+        User user = userRepository.findByIdForUpdate(currentUser.userId())
+                .filter(User::isActive)
+                .orElseThrow(AuthenticationService::invalidCredentials);
+        if (request.currentPassword().getBytes(StandardCharsets.UTF_8).length > 72
+                || !passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+            throw invalidCredentials();
+        }
+        if (request.newPassword().getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password exceeds the supported length.");
+        }
+        if (passwordEncoder.matches(request.newPassword(), user.getPasswordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The new password must be different.");
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        userRepository.saveAndFlush(user);
+        refreshTokenService.revokeAllForUser(user.getId());
     }
 
     private AuthDtos.TokenResponse createTokenResponse(@NotNull User user) {

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -269,6 +270,52 @@ class AppointmentServiceTest {
     }
 
     @Test
+    void patientAppointmentSearchAppliesStatusAndInclusiveDateRangeToOwnProfile() {
+        LocalDate from = LocalDate.of(2027, 1, 4);
+        LocalDate to = LocalDate.of(2027, 1, 6);
+        Pageable pageable = Pageable.unpaged();
+        when(appointmentRepository.findForPatient(
+                30L, AppointmentStatus.PENDING, from.atStartOfDay(),
+                to.plusDays(1).atStartOfDay(), pageable))
+                .thenReturn(Page.empty());
+
+        Page<com.mediconnect.dto.PatientDtos.AppointmentResponse> response =
+                service.getCurrentPatientAppointments(AppointmentStatus.PENDING, from, to, pageable);
+
+        assertEquals(0, response.getTotalElements());
+        verify(appointmentRepository).findForPatient(
+                30L, AppointmentStatus.PENDING, from.atStartOfDay(),
+                to.plusDays(1).atStartOfDay(), pageable);
+    }
+
+    @Test
+    void patientDashboardUsesOwnCountsAndRecentAppointmentQuery() {
+        when(patient.getFullName()).thenReturn("Patient Name");
+        when(appointmentRepository.findUpcomingForPatient(eq(30L), any(LocalDateTime.class), any(Pageable.class)))
+                .thenReturn(Page.empty());
+        when(appointmentRepository.findTop5ByPatient_IdOrderByCreatedAtDescIdDesc(30L)).thenReturn(List.of());
+        when(appointmentRepository.countByPatient_IdAndStatus(30L, AppointmentStatus.PENDING)).thenReturn(2L);
+        when(appointmentRepository.countByPatient_IdAndStatus(30L, AppointmentStatus.CONFIRMED)).thenReturn(3L);
+        when(appointmentRepository.countByPatient_IdAndStatus(30L, AppointmentStatus.COMPLETED)).thenReturn(4L);
+
+        var response = service.getPatientDashboard();
+
+        assertEquals("Welcome, Patient Name", response.welcomeMessage());
+        assertEquals(2L, response.pendingAppointments());
+        assertEquals(3L, response.confirmedAppointments());
+        assertEquals(4L, response.completedAppointments());
+        assertEquals(true, response.canBookAppointments());
+        assertEquals(List.of(), response.recentAppointments());
+    }
+
+    @Test
+    void patientAppointmentSearchRejectsReversedDateRange() {
+        assertThrows(BusinessRuleException.class, () -> service.getCurrentPatientAppointments(
+                null, LocalDate.of(2027, 1, 5), LocalDate.of(2027, 1, 4), Pageable.unpaged()));
+        verify(appointmentRepository, never()).findForPatient(any(), any(), any(), any(), any());
+    }
+
+    @Test
     void cancellationChangesStatusAndPersistsReason() {
         Appointment appointment = new Appointment();
         appointment.setDoctor(doctor);
@@ -301,6 +348,21 @@ class AppointmentServiceTest {
                 () -> service.getById(50L));
         assertThrows(org.springframework.security.access.AccessDeniedException.class,
                 () -> service.cancel(50L, 40L, "Not my appointment"));
+    }
+
+    @Test
+    void patientCannotReadAnotherPatientsAppointmentThroughPatientDetailOperation() {
+        PatientProfile otherPatient = org.mockito.Mockito.mock(PatientProfile.class);
+        User otherPatientUser = org.mockito.Mockito.mock(User.class);
+        when(otherPatient.getUser()).thenReturn(otherPatientUser);
+        when(otherPatientUser.getId()).thenReturn(41L);
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(otherPatient);
+        when(appointmentRepository.findWithParticipantsById(50L)).thenReturn(Optional.of(appointment));
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getCurrentPatientAppointment(50L));
     }
 
     @Test

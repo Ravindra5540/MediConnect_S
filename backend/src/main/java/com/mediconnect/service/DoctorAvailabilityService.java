@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -265,6 +266,64 @@ public class DoctorAvailabilityService {
                 .toList();
     }
 
+    public List<AvailabilityDtos.ScheduleResponse> getPatientWeeklyAvailability(@NotNull Long doctorId) {
+        requireCurrentPatient();
+        requireBookableDoctor(doctorId);
+        return availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(doctorId).stream()
+                .filter(DoctorAvailability::isActive)
+                .map(DoctorAvailabilityService::toScheduleResponse)
+                .toList();
+    }
+
+    public List<AvailabilityDtos.AvailableSlotResponse> getAvailableSlotsForPatients(
+            @NotNull Long doctorId, @NotNull LocalDate date) {
+        requireCurrentPatient();
+        requireBookableDoctor(doctorId);
+        LocalDate today = LocalDate.now(clock);
+        if (date.isBefore(today)) {
+            throw new BusinessRuleException("Appointment availability cannot be requested for a past date.");
+        }
+
+        AvailabilityException exception = exceptionRepository
+                .findByDoctor_IdAndExceptionDate(doctorId, date)
+                .orElse(null);
+        if (exception != null && exception.getExceptionType() == AvailabilityExceptionType.UNAVAILABLE) {
+            return List.of();
+        }
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime dayStart = date.atStartOfDay();
+        LocalDateTime nextDay = date.plusDays(1).atStartOfDay();
+        List<Appointment> reservations = appointmentRepository.findReservedAppointmentsForDoctorOnDate(
+                doctorId, dayStart, nextDay);
+        List<DoctorAvailability> schedules = availabilityRepository
+                .findByDoctor_IdAndDayOfWeekAndActiveTrueOrderByStartTimeAsc(
+                        doctorId, date.getDayOfWeek().getValue());
+        List<AvailabilityDtos.AvailableSlotResponse> slots = new ArrayList<>();
+
+        for (DoctorAvailability schedule : schedules) {
+            LocalTime slotStart = schedule.getStartTime();
+            int duration = schedule.getSlotDurationMinutes();
+            while (Duration.between(slotStart, schedule.getEndTime()).toMinutes() >= duration) {
+                LocalDateTime startAt = date.atTime(slotStart);
+                LocalDateTime endAt = startAt.plusMinutes(duration);
+                boolean insideCustomHours = exception == null
+                        || exception.getExceptionType() != AvailabilityExceptionType.CUSTOM_HOURS
+                        || (!slotStart.isBefore(exception.getStartTime())
+                                && !endAt.toLocalTime().isAfter(exception.getEndTime()));
+                boolean future = !date.equals(today) || startAt.isAfter(now);
+                boolean reserved = reservations.stream()
+                        .anyMatch(appointment -> appointment.getStartAt().isBefore(endAt)
+                                && appointment.getEndAt().isAfter(startAt));
+                if (insideCustomHours && future && !reserved) {
+                    slots.add(new AvailabilityDtos.AvailableSlotResponse(startAt, endAt));
+                }
+                slotStart = slotStart.plusMinutes(duration);
+            }
+        }
+        return List.copyOf(slots);
+    }
+
     public int getSlotDurationForAppointment(
             Long doctorId, LocalDateTime startAt, LocalDateTime endAt) {
         if (startAt == null || endAt == null || !startAt.isBefore(endAt)) {
@@ -442,6 +501,25 @@ public class DoctorAvailabilityService {
         DoctorProfile doctor = requireDoctor(doctorId);
         if (!Objects.equals(doctor.getUser().getId(), currentUser.userId())) {
             throw new AccessDeniedException("The authenticated doctor cannot access this availability.");
+        }
+        return doctor;
+    }
+
+    private AuthenticatedUser requireCurrentPatient() {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.PATIENT) {
+            throw new AccessDeniedException("Doctor discovery is restricted to patients.");
+        }
+        return currentUser;
+    }
+
+    private DoctorProfile requireBookableDoctor(Long doctorId) {
+        DoctorProfile doctor = doctorProfileRepository.findWithAccountAndSpecialistById(doctorId)
+                .orElseThrow(() -> new ResourceNotFoundException("Doctor profile", doctorId));
+        if (!doctor.getUser().isActive()
+                || !doctor.isAcceptingAppointments()
+                || !doctor.getSpecialist().isActive()) {
+            throw new ResourceNotFoundException("Doctor profile", doctorId);
         }
         return doctor;
     }

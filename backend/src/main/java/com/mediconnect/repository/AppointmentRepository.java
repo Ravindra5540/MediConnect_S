@@ -27,6 +27,8 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
 
     long countByStatus(AppointmentStatus status);
 
+    long countByPatient_IdAndStatus(Long patientId, AppointmentStatus status);
+
     long countByDoctor_Id(Long doctorId);
 
     long countByDoctor_IdAndStatus(Long doctorId, AppointmentStatus status);
@@ -76,6 +78,11 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     @EntityGraph(attributePaths = {
             "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
     })
+    List<Appointment> findTop5ByPatient_IdOrderByCreatedAtDescIdDesc(Long patientId);
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
     @Query("""
             SELECT a
             FROM Appointment a
@@ -97,8 +104,30 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     @EntityGraph(attributePaths = {
             "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
     })
+    @Query("""
+            SELECT a
+            FROM Appointment a
+            WHERE a.patient.id = :patientId
+              AND (:status IS NULL OR a.status = :status)
+              AND (:from IS NULL OR a.startAt >= :from)
+              AND (:toExclusive IS NULL OR a.startAt < :toExclusive)
+            ORDER BY a.startAt DESC
+            """)
+    Page<Appointment> findForPatient(
+            @Param("patientId") Long patientId,
+            @Param("status") AppointmentStatus status,
+            @Param("from") LocalDateTime from,
+            @Param("toExclusive") LocalDateTime toExclusive,
+            Pageable pageable);
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
     Optional<Appointment> findWithParticipantsById(Long id);
 
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
     @Query("""
             SELECT a
             FROM Appointment a
@@ -114,6 +143,22 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
             @Param("patientId") Long patientId,
             @Param("from") LocalDateTime from,
             Pageable pageable);
+
+    @Query("""
+            SELECT a
+            FROM Appointment a
+            WHERE a.doctor.id = :doctorId
+              AND a.startAt >= :from
+              AND a.startAt < :toExclusive
+              AND a.status IN (
+                  com.mediconnect.entity.enums.AppointmentStatus.PENDING,
+                  com.mediconnect.entity.enums.AppointmentStatus.CONFIRMED
+              )
+            """)
+    List<Appointment> findReservedAppointmentsForDoctorOnDate(
+            @Param("doctorId") Long doctorId,
+            @Param("from") LocalDateTime from,
+            @Param("toExclusive") LocalDateTime toExclusive);
 
     @Query("""
             SELECT a
