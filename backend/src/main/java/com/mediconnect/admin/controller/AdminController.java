@@ -4,8 +4,8 @@ import java.time.LocalDateTime;
 
 import com.mediconnect.dto.AdminDtos;
 import com.mediconnect.dto.SpecialistDtos;
-import com.mediconnect.service.AdminService;
 import com.mediconnect.entity.enums.AppointmentStatus;
+import com.mediconnect.service.AdminService;
 
 import jakarta.validation.Valid;
 
@@ -47,8 +47,11 @@ public class AdminController {
     }
 
     @GetMapping("/doctors")
-    public Page<AdminDtos.DoctorResponse> getDoctors(Pageable pageable) {
-        return adminService.getDoctors(pageable);
+    public Page<AdminDtos.DoctorResponse> getDoctors(
+            @RequestParam(required = false) String name,
+            @RequestParam(required = false) Long specialistId,
+            Pageable pageable) {
+        return adminService.getDoctors(name, specialistId, pageable);
     }
 
     @GetMapping("/doctors/{doctorProfileId}")
@@ -71,13 +74,29 @@ public class AdminController {
     }
 
     @GetMapping("/patients")
-    public Page<AdminDtos.PatientResponse> getPatients(Pageable pageable) {
-        return adminService.getPatients(pageable);
+    public Page<AdminDtos.PatientResponse> getPatients(
+            @RequestParam(required = false) String name,
+            @RequestParam(required = false) String email,
+            Pageable pageable) {
+        return adminService.getPatients(name, email, pageable);
+    }
+
+    @PatchMapping("/patients/{patientProfileId}/account-status")
+    public AdminDtos.PatientResponse setPatientActive(
+            @PathVariable Long patientProfileId,
+            @Valid @RequestBody AdminDtos.AccountStatusRequest request) {
+        return adminService.setPatientActive(patientProfileId, request);
     }
 
     @GetMapping("/patients/{patientProfileId}")
     public AdminDtos.PatientResponse getPatient(@PathVariable Long patientProfileId) {
         return adminService.getPatient(patientProfileId);
+    }
+
+    @GetMapping("/patients/{patientProfileId}/appointments")
+    public Page<AdminDtos.AppointmentResponse> getPatientAppointments(
+            @PathVariable Long patientProfileId, Pageable pageable) {
+        return adminService.getPatientAppointments(patientProfileId, pageable);
     }
 
     @PutMapping("/patients/{patientProfileId}")
@@ -110,6 +129,19 @@ public class AdminController {
         return adminService.updateSpecialist(specialistId, request);
     }
 
+    @PatchMapping("/specialists/{specialistId}/status")
+    public SpecialistDtos.Response setSpecialistActive(
+            @PathVariable Long specialistId,
+            @Valid @RequestBody AdminDtos.AccountStatusRequest request) {
+        return adminService.setSpecialistActive(specialistId, request);
+    }
+
+    @GetMapping("/specialists/{specialistId}/doctors")
+    public Page<AdminDtos.DoctorResponse> getDoctorsBySpecialist(
+            @PathVariable Long specialistId, Pageable pageable) {
+        return adminService.getDoctorsBySpecialist(specialistId, pageable);
+    }
+
     @DeleteMapping("/specialists/{specialistId}")
     public ResponseEntity<Void> deleteSpecialist(@PathVariable Long specialistId) {
         adminService.deleteSpecialist(specialistId);
@@ -123,8 +155,10 @@ public class AdminController {
                     @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
             @RequestParam(required = false)
                     @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
+            @RequestParam(required = false) Long doctorId,
+            @RequestParam(required = false) Long patientId,
             Pageable pageable) {
-        return adminService.getAppointments(status, from, to, pageable);
+        return adminService.getAppointments(status, from, to, doctorId, patientId, pageable);
     }
 
     @GetMapping("/appointments/{appointmentId}")

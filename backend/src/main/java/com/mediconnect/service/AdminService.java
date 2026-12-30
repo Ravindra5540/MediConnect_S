@@ -92,7 +92,10 @@ public class AdminService {
                 patientProfileRepository.count(),
                 specialistRepository.count(),
                 appointmentRepository.count(),
-                statusCounts);
+                statusCounts,
+                appointmentRepository.findTop5ByOrderByCreatedAtDescIdDesc().stream()
+                        .map(AdminService::toRecentAppointmentResponse)
+                        .toList());
     }
 
     @Transactional
@@ -125,8 +128,25 @@ public class AdminService {
     }
 
     public Page<AdminDtos.DoctorResponse> getDoctors(@NotNull Pageable pageable) {
+        return getDoctors(null, null, pageable);
+    }
+
+    public Page<AdminDtos.DoctorResponse> getDoctors(
+            String name, Long specialistId, @NotNull Pageable pageable) {
         currentUserService.requireAdmin();
-        return doctorProfileRepository.findAllBy(pageable)
+        validateOptionalId(specialistId, "specialist");
+        return doctorProfileRepository.searchForAdmin(normalizeSearch(name), specialistId, pageable)
+                .map(profile -> new AdminDtos.DoctorResponse(
+                        UserService.toResponse(profile.getUser()),
+                        DoctorService.toResponse(profile)));
+    }
+
+    public Page<AdminDtos.DoctorResponse> getDoctorsBySpecialist(
+            @NotNull Long specialistId, @NotNull Pageable pageable) {
+        currentUserService.requireAdmin();
+        validateRequiredId(specialistId, "specialist");
+        specialistService.getById(specialistId);
+        return doctorProfileRepository.searchForAdmin(null, specialistId, pageable)
                 .map(profile -> new AdminDtos.DoctorResponse(
                         UserService.toResponse(profile.getUser()),
                         DoctorService.toResponse(profile)));
@@ -167,8 +187,14 @@ public class AdminService {
     }
 
     public Page<AdminDtos.PatientResponse> getPatients(@NotNull Pageable pageable) {
+        return getPatients(null, null, pageable);
+    }
+
+    public Page<AdminDtos.PatientResponse> getPatients(
+            String name, String email, @NotNull Pageable pageable) {
         currentUserService.requireAdmin();
-        return patientProfileRepository.findAllBy(pageable)
+        return patientProfileRepository.searchForAdmin(
+                        normalizeSearch(name), normalizeEmailSearch(email), pageable)
                 .map(profile -> new AdminDtos.PatientResponse(
                         UserService.toResponse(profile.getUser()),
                         PatientService.toResponse(profile)));
@@ -192,6 +218,17 @@ public class AdminService {
         PatientDtos.ProfileResponse updatedProfile = patientService.update(
                 patientProfileId, request.profile());
         return new AdminDtos.PatientResponse(account, updatedProfile);
+    }
+
+    @Transactional
+    public AdminDtos.PatientResponse setPatientActive(
+            @NotNull Long patientProfileId, @Valid AdminDtos.AccountStatusRequest request) {
+        currentUserService.requireAdmin();
+        PatientProfile profile = requirePatient(patientProfileId);
+        UserDtos.Response account = request.active()
+                ? userService.activate(profile.getUser().getId())
+                : userService.deactivate(profile.getUser().getId());
+        return new AdminDtos.PatientResponse(account, PatientService.toResponse(profile));
     }
 
     public Page<SpecialistDtos.Response> getSpecialists(@NotNull Pageable pageable) {
@@ -218,6 +255,16 @@ public class AdminService {
     }
 
     @Transactional
+    public SpecialistDtos.Response setSpecialistActive(
+            @NotNull Long specialistId, @Valid AdminDtos.AccountStatusRequest request) {
+        currentUserService.requireAdmin();
+        validateRequiredId(specialistId, "specialist");
+        return request.active()
+                ? specialistService.activate(specialistId)
+                : specialistService.deactivate(specialistId);
+    }
+
+    @Transactional
     public void deleteSpecialist(@NotNull Long specialistId) {
         currentUserService.requireAdmin();
         specialistService.delete(specialistId);
@@ -225,11 +272,31 @@ public class AdminService {
 
     public Page<AdminDtos.AppointmentResponse> getAppointments(
             AppointmentStatus status, LocalDateTime from, LocalDateTime to, @NotNull Pageable pageable) {
+        return getAppointments(status, from, to, null, null, pageable);
+    }
+
+    public Page<AdminDtos.AppointmentResponse> getAppointments(
+            AppointmentStatus status,
+            LocalDateTime from,
+            LocalDateTime to,
+            Long doctorId,
+            Long patientId,
+            @NotNull Pageable pageable) {
         currentUserService.requireAdmin();
         if (from != null && to != null && from.isAfter(to)) {
             throw new BusinessRuleException("The appointment start time range is invalid.");
         }
-        return appointmentRepository.findForAdmin(status, from, to, pageable)
+        validateOptionalId(doctorId, "doctor");
+        validateOptionalId(patientId, "patient");
+        return appointmentRepository.findForAdmin(status, from, to, doctorId, patientId, pageable)
+                .map(AdminService::toAppointmentResponse);
+    }
+
+    public Page<AdminDtos.AppointmentResponse> getPatientAppointments(
+            @NotNull Long patientProfileId, @NotNull Pageable pageable) {
+        currentUserService.requireAdmin();
+        requirePatient(patientProfileId);
+        return appointmentRepository.findByPatient_IdOrderByStartAtDesc(patientProfileId, pageable)
                 .map(AdminService::toAppointmentResponse);
     }
 
@@ -252,6 +319,37 @@ public class AdminService {
 
     private static String normalizeEmail(String email) {
         return email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeSearch(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private static String normalizeEmailSearch(String value) {
+        return value == null || value.isBlank() ? null : normalizeEmail(value);
+    }
+
+    private static void validateOptionalId(Long id, String resourceName) {
+        if (id != null && id <= 0) {
+            throw new BusinessRuleException("The " + resourceName + " ID must be positive.");
+        }
+    }
+
+    private static void validateRequiredId(Long id, String resourceName) {
+        if (id == null || id <= 0) {
+            throw new BusinessRuleException("The " + resourceName + " ID must be positive.");
+        }
+    }
+
+    private static AdminDtos.RecentAppointmentResponse toRecentAppointmentResponse(Appointment appointment) {
+        return new AdminDtos.RecentAppointmentResponse(
+                appointment.getId(),
+                appointment.getPatient().getFullName(),
+                appointment.getDoctor().getFullName(),
+                appointment.getDoctor().getSpecialist().getName(),
+                appointment.getStartAt(),
+                appointment.getEndAt(),
+                appointment.getStatus());
     }
 
     private static AdminDtos.AppointmentResponse toAppointmentResponse(Appointment appointment) {

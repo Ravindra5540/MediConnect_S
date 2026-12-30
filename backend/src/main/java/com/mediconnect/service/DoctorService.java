@@ -113,6 +113,9 @@ public class DoctorService {
             @NotNull Long profileId, @Valid DoctorDtos.UpdateProfileRequest request) {
         DoctorProfile profile = doctorProfileRepository.findById(profileId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile", profileId));
+        if (request.specialistId() != null) {
+            profile.setSpecialist(requireActiveSpecialist(request.specialistId()));
+        }
         apply(profile, request.fullName(), request.phone(), request.qualification(),
                 request.experienceYears(), request.consultationFee(), request.bio(), request.profileImageUrl());
         return toResponse(doctorProfileRepository.save(profile));

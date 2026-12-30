@@ -1,5 +1,6 @@
 package com.mediconnect.dto;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import com.mediconnect.entity.enums.AppointmentStatus;
@@ -20,10 +21,21 @@ public final class AdminDtos {
             long totalPatients,
             long totalSpecialists,
             long totalAppointments,
-            List<AppointmentStatusCount> appointmentsByStatus) {
+            List<AppointmentStatusCount> appointmentsByStatus,
+            List<RecentAppointmentResponse> recentAppointments) {
     }
 
     public record AppointmentStatusCount(AppointmentStatus status, long count) {
+    }
+
+    public record RecentAppointmentResponse(
+            Long appointmentId,
+            String patientName,
+            String doctorName,
+            String specialistName,
+            LocalDateTime startAt,
+            LocalDateTime endAt,
+            AppointmentStatus status) {
     }
 
     public record CreateDoctorRequest(

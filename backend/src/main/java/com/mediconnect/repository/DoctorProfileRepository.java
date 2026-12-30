@@ -8,11 +8,25 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface DoctorProfileRepository extends JpaRepository<DoctorProfile, Long> {
 
     @EntityGraph(attributePaths = {"user", "specialist"})
     Page<DoctorProfile> findAllBy(Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "specialist"})
+    @Query("""
+            SELECT d
+            FROM DoctorProfile d
+            WHERE (:name IS NULL OR LOWER(d.fullName) LIKE CONCAT('%', LOWER(:name), '%'))
+              AND (:specialistId IS NULL OR d.specialist.id = :specialistId)
+            """)
+    Page<DoctorProfile> searchForAdmin(
+            @Param("name") String name,
+            @Param("specialistId") Long specialistId,
+            Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "specialist"})
     Optional<DoctorProfile> findWithAccountAndSpecialistById(Long id);

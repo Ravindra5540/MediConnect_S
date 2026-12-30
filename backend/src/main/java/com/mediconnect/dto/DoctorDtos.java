@@ -26,6 +26,7 @@ public final class DoctorDtos {
     }
 
     public record UpdateProfileRequest(
+            Long specialistId,
             @NotBlank @Size(max = 160) String fullName,
             @NotBlank @Size(max = 32) String phone,
             @NotBlank @Size(max = 255) String qualification,

@@ -1,6 +1,7 @@
 package com.mediconnect.repository;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import com.mediconnect.entity.Appointment;
@@ -15,6 +16,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface AppointmentRepository extends JpaRepository<Appointment, Long> {
 
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
     Page<Appointment> findByPatient_IdOrderByStartAtDesc(Long patientId, Pageable pageable);
 
     Page<Appointment> findByDoctor_IdOrderByStartAtAsc(Long doctorId, Pageable pageable);
@@ -26,18 +30,27 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     @EntityGraph(attributePaths = {
             "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
     })
+    List<Appointment> findTop5ByOrderByCreatedAtDescIdDesc();
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
     @Query("""
             SELECT a
             FROM Appointment a
             WHERE (:status IS NULL OR a.status = :status)
               AND (:from IS NULL OR a.startAt >= :from)
               AND (:to IS NULL OR a.startAt <= :to)
+              AND (:doctorId IS NULL OR a.doctor.id = :doctorId)
+              AND (:patientId IS NULL OR a.patient.id = :patientId)
             ORDER BY a.startAt DESC
             """)
     Page<Appointment> findForAdmin(
             @Param("status") AppointmentStatus status,
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to,
+            @Param("doctorId") Long doctorId,
+            @Param("patientId") Long patientId,
             Pageable pageable);
 
     @EntityGraph(attributePaths = {
