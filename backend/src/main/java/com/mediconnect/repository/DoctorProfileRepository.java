@@ -11,8 +11,16 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface DoctorProfileRepository extends JpaRepository<DoctorProfile, Long> {
 
+    @EntityGraph(attributePaths = {"user", "specialist"})
+    Page<DoctorProfile> findAllBy(Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "specialist"})
+    Optional<DoctorProfile> findWithAccountAndSpecialistById(Long id);
+
     @EntityGraph(attributePaths = "specialist")
     Optional<DoctorProfile> findByUser_Id(Long userId);
+
+    boolean existsBySpecialist_Id(Long specialistId);
 
     @EntityGraph(attributePaths = "specialist")
     Page<DoctorProfile> findBySpecialist_IdAndSpecialist_ActiveTrueAndUser_ActiveTrueAndAcceptingAppointmentsTrue(

@@ -127,7 +127,11 @@ public class DoctorService {
     }
 
     private Specialist requireActiveSpecialist(Long specialistId) {
-        Specialist specialist = requireSpecialist(specialistId);
+        if (specialistId == null) {
+            throw new BusinessRuleException("A specialist is required for a doctor profile.");
+        }
+        Specialist specialist = specialistRepository.findByIdForUpdate(specialistId)
+                .orElseThrow(() -> new ResourceNotFoundException("Specialist", specialistId));
         if (!specialist.isActive()) {
             throw new BusinessRuleException("An inactive specialist cannot be assigned to a doctor.");
         }
@@ -171,7 +175,7 @@ public class DoctorService {
         profile.setProfileImageUrl(profileImageUrl == null ? null : profileImageUrl.trim());
     }
 
-    private static DoctorDtos.ProfileResponse toResponse(DoctorProfile profile) {
+    static DoctorDtos.ProfileResponse toResponse(DoctorProfile profile) {
         return new DoctorDtos.ProfileResponse(
                 profile.getId(),
                 profile.getUser().getId(),

@@ -8,6 +8,7 @@ import com.mediconnect.entity.enums.AppointmentStatus;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -19,6 +20,30 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     Page<Appointment> findByDoctor_IdOrderByStartAtAsc(Long doctorId, Pageable pageable);
 
     Page<Appointment> findByStatusOrderByStartAtAsc(AppointmentStatus status, Pageable pageable);
+
+    long countByStatus(AppointmentStatus status);
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
+    @Query("""
+            SELECT a
+            FROM Appointment a
+            WHERE (:status IS NULL OR a.status = :status)
+              AND (:from IS NULL OR a.startAt >= :from)
+              AND (:to IS NULL OR a.startAt <= :to)
+            ORDER BY a.startAt DESC
+            """)
+    Page<Appointment> findForAdmin(
+            @Param("status") AppointmentStatus status,
+            @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to,
+            Pageable pageable);
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
+    Optional<Appointment> findWithParticipantsById(Long id);
 
     @Query("""
             SELECT a

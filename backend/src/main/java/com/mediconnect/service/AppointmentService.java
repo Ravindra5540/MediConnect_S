@@ -325,7 +325,7 @@ public class AppointmentService {
         }
     }
 
-    private static AppointmentDtos.Response toResponse(Appointment appointment) {
+    static AppointmentDtos.Response toResponse(Appointment appointment) {
         return new AppointmentDtos.Response(
                 appointment.getId(),
                 appointment.getPatient().getId(),

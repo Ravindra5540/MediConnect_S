@@ -111,7 +111,7 @@ public class PatientService {
         profile.setAddress(request.address() == null ? null : request.address().trim());
     }
 
-    private static PatientDtos.ProfileResponse toResponse(PatientProfile profile) {
+    static PatientDtos.ProfileResponse toResponse(PatientProfile profile) {
         return new PatientDtos.ProfileResponse(
                 profile.getId(),
                 profile.getUser().getId(),

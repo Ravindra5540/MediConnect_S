@@ -100,3 +100,16 @@ ownership, with administrator access where appropriate. Before exposing the
 remaining service operations through controllers, add authorization checks
 for notification ownership, doctor profile management, and admin-only user,
 specialist, and doctor-specialist management.
+
+## Admin API
+
+The Admin API is rooted at `/api/admin/**` and requires the `ADMIN` role.
+`GET /dashboard` reports profile and appointment totals, including counts for
+each appointment status. Admin doctor routes create, list, view, update, and
+activate/deactivate doctor accounts; patient routes list, view, and update
+patient account/profile details. Specialist routes provide CRUD, with deletion
+rejected while doctors reference the specialist. Appointment routes provide
+system-wide views with optional status and start-time range filters. Responses
+use DTOs and do not include password hashes or refresh-token data. Admin doctor
+creation stores a BCrypt password hash and creates the account and profile
+within one transaction.

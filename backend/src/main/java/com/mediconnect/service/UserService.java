@@ -3,6 +3,7 @@ package com.mediconnect.service;
 import java.util.Locale;
 
 import com.mediconnect.common.exception.ConflictException;
+import com.mediconnect.common.exception.DatabaseConstraintViolation;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.UserDtos;
 import com.mediconnect.entity.User;
@@ -16,6 +17,7 @@ import jakarta.validation.constraints.NotNull;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.transaction.annotation.Transactional;
@@ -62,7 +64,14 @@ public class UserService {
             throw new ConflictException("A user with this email already exists.");
         }
         user.setEmail(normalizedEmail);
-        return toResponse(userRepository.save(user));
+        try {
+            return toResponse(userRepository.saveAndFlush(user));
+        } catch (DataIntegrityViolationException exception) {
+            if (DatabaseConstraintViolation.isViolationOf(exception, "uq_users_email")) {
+                throw new ConflictException("A user with this email already exists.");
+            }
+            throw exception;
+        }
     }
 
     @Transactional
@@ -90,7 +99,7 @@ public class UserService {
         return email.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static UserDtos.Response toResponse(User user) {
+    static UserDtos.Response toResponse(User user) {
         return new UserDtos.Response(
                 user.getId(),
                 user.getEmail(),

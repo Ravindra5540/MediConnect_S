@@ -1,14 +1,18 @@
 package com.mediconnect.service;
 
 import com.mediconnect.common.exception.ConflictException;
+import com.mediconnect.common.exception.DatabaseConstraintViolation;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.SpecialistDtos;
+import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.Specialist;
+import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.SpecialistRepository;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -21,9 +25,13 @@ import org.springframework.validation.annotation.Validated;
 public class SpecialistService {
 
     private final SpecialistRepository specialistRepository;
+    private final DoctorProfileRepository doctorProfileRepository;
 
-    public SpecialistService(SpecialistRepository specialistRepository) {
+    public SpecialistService(
+            SpecialistRepository specialistRepository,
+            DoctorProfileRepository doctorProfileRepository) {
         this.specialistRepository = specialistRepository;
+        this.doctorProfileRepository = doctorProfileRepository;
     }
 
     @Transactional
@@ -35,7 +43,14 @@ public class SpecialistService {
         Specialist specialist = new Specialist();
         specialist.setName(name);
         specialist.setDescription(normalizeDescription(request.description()));
-        return toResponse(specialistRepository.save(specialist));
+        try {
+            return toResponse(specialistRepository.saveAndFlush(specialist));
+        } catch (DataIntegrityViolationException exception) {
+            if (DatabaseConstraintViolation.isViolationOf(exception, "uq_specialists_name")) {
+                throw new ConflictException("A specialist with this name already exists.");
+            }
+            throw exception;
+        }
     }
 
     public SpecialistDtos.Response getById(@NotNull Long specialistId) {
@@ -66,7 +81,14 @@ public class SpecialistService {
         }
         specialist.setName(name);
         specialist.setDescription(normalizeDescription(request.description()));
-        return toResponse(specialistRepository.save(specialist));
+        try {
+            return toResponse(specialistRepository.saveAndFlush(specialist));
+        } catch (DataIntegrityViolationException exception) {
+            if (DatabaseConstraintViolation.isViolationOf(exception, "uq_specialists_name")) {
+                throw new ConflictException("A specialist with this name already exists.");
+            }
+            throw exception;
+        }
     }
 
     @Transactional
@@ -77,6 +99,24 @@ public class SpecialistService {
     @Transactional
     public SpecialistDtos.Response deactivate(@NotNull Long specialistId) {
         return setActive(specialistId, false);
+    }
+
+    @Transactional
+    public void delete(@NotNull Long specialistId) {
+        Specialist specialist = specialistRepository.findByIdForUpdate(specialistId)
+                .orElseThrow(() -> new ResourceNotFoundException("Specialist", specialistId));
+        if (doctorProfileRepository.existsBySpecialist_Id(specialistId)) {
+            throw new ConflictException("A specialist assigned to a doctor cannot be deleted.");
+        }
+        try {
+            specialistRepository.delete(specialist);
+            specialistRepository.flush();
+        } catch (DataIntegrityViolationException exception) {
+            if (DatabaseConstraintViolation.isViolationOf(exception, "fk_doctor_profiles_specialist")) {
+                throw new ConflictException("The specialist is still referenced and cannot be deleted.");
+            }
+            throw exception;
+        }
     }
 
     private SpecialistDtos.Response setActive(Long specialistId, boolean active) {
