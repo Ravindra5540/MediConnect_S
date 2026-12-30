@@ -27,6 +27,47 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
 
     long countByStatus(AppointmentStatus status);
 
+    long countByDoctor_Id(Long doctorId);
+
+    long countByDoctor_IdAndStatus(Long doctorId, AppointmentStatus status);
+
+    long countByDoctor_IdAndStartAtGreaterThanEqualAndStartAtLessThan(
+            Long doctorId, LocalDateTime from, LocalDateTime to);
+
+    @Query("""
+            SELECT COUNT(a)
+            FROM Appointment a
+            WHERE a.doctor.id = :doctorId
+              AND a.startAt >= :from
+              AND a.status IN (
+                  com.mediconnect.entity.enums.AppointmentStatus.PENDING,
+                  com.mediconnect.entity.enums.AppointmentStatus.CONFIRMED
+              )
+            """)
+    long countUpcomingForDoctor(
+            @Param("doctorId") Long doctorId,
+            @Param("from") LocalDateTime from);
+
+    @EntityGraph(attributePaths = {
+            "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
+    })
+    List<Appointment> findTop5ByDoctor_IdOrderByCreatedAtDescIdDesc(Long doctorId);
+
+    @Query("""
+            SELECT a
+            FROM Appointment a
+            WHERE a.doctor.id = :doctorId
+              AND a.startAt >= :from
+              AND a.status IN (
+                  com.mediconnect.entity.enums.AppointmentStatus.PENDING,
+                  com.mediconnect.entity.enums.AppointmentStatus.CONFIRMED
+              )
+            ORDER BY a.startAt ASC
+            """)
+    List<Appointment> findReservedAppointmentsForDoctor(
+            @Param("doctorId") Long doctorId,
+            @Param("from") LocalDateTime from);
+
     @EntityGraph(attributePaths = {
             "patient", "patient.user", "doctor", "doctor.user", "doctor.specialist"
     })

@@ -4,7 +4,6 @@ import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.common.exception.DatabaseConstraintViolation;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.SpecialistDtos;
-import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.Specialist;
 import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.SpecialistRepository;

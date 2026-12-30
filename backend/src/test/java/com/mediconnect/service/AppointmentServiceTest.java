@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Optional;
 
 import com.mediconnect.common.exception.BusinessRuleException;
@@ -203,6 +204,71 @@ class AppointmentServiceTest {
     }
 
     @Test
+    void administratorCannotOverrideAppointmentStatusDecisions() {
+        authenticate(99L, UserRole.ADMIN);
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
+        appointment.setStatus(AppointmentStatus.PENDING);
+        when(appointmentRepository.findById(53L)).thenReturn(Optional.of(appointment));
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.confirm(53L, 99L));
+        verify(appointmentRepository, never()).saveAndFlush(any(Appointment.class));
+    }
+
+    @Test
+    void doctorCanRejectPendingAppointmentWithReasonAndHistory() {
+        authenticate(20L, UserRole.DOCTOR);
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
+        appointment.setStartAt(START);
+        appointment.setEndAt(END);
+        appointment.setStatus(AppointmentStatus.PENDING);
+        when(appointmentRepository.findById(51L)).thenReturn(Optional.of(appointment));
+        when(userRepository.findById(20L)).thenReturn(Optional.of(doctorUser));
+
+        AppointmentDtos.Response response = service.rejectForCurrentDoctor(51L, "Unavailable that day.");
+
+        assertEquals(AppointmentStatus.REJECTED, response.status());
+        assertEquals("Unavailable that day.", response.rejectionReason());
+        verify(historyService).recordStatusChange(
+                appointment, AppointmentStatus.PENDING, AppointmentStatus.REJECTED,
+                20L, "Unavailable that day.");
+        verify(notificationService).create(any(NotificationDtos.CreateRequest.class));
+    }
+
+    @Test
+    void doctorCanCompleteConfirmedAppointment() {
+        authenticate(20L, UserRole.DOCTOR);
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctor);
+        appointment.setPatient(patient);
+        appointment.setStartAt(START);
+        appointment.setEndAt(END);
+        appointment.setStatus(AppointmentStatus.CONFIRMED);
+        when(appointmentRepository.findById(52L)).thenReturn(Optional.of(appointment));
+        when(userRepository.findById(20L)).thenReturn(Optional.of(doctorUser));
+
+        AppointmentDtos.Response response = service.completeForCurrentDoctor(52L);
+
+        assertEquals(AppointmentStatus.COMPLETED, response.status());
+        verify(historyService).recordStatusChange(
+                appointment, AppointmentStatus.CONFIRMED, AppointmentStatus.COMPLETED, 20L, null);
+    }
+
+    @Test
+    void rejectsAppointmentDateRangeBeforeQueryingRepository() {
+        authenticate(20L, UserRole.DOCTOR);
+        when(doctorProfileRepository.findByUser_Id(20L)).thenReturn(Optional.of(doctor));
+
+        assertThrows(BusinessRuleException.class, () -> service.getDoctorAppointments(
+                null, END, START, Pageable.unpaged()));
+        verify(appointmentRepository, never()).findForAdmin(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void cancellationChangesStatusAndPersistsReason() {
         Appointment appointment = new Appointment();
         appointment.setDoctor(doctor);
@@ -246,6 +312,64 @@ class AppointmentServiceTest {
                 .thenReturn(Page.empty());
 
         assertEquals(0, service.getByStatus(AppointmentStatus.PENDING, Pageable.unpaged()).getTotalElements());
+    }
+
+    @Test
+    void doctorDashboardUsesDoctorScopedCountsAndRecentAppointments() {
+        authenticate(20L, UserRole.DOCTOR);
+        when(doctorProfileRepository.findByUser_Id(20L)).thenReturn(Optional.of(doctor));
+        when(appointmentRepository.countByDoctor_Id(10L)).thenReturn(12L);
+        when(appointmentRepository.countByDoctor_IdAndStatus(10L, AppointmentStatus.PENDING)).thenReturn(3L);
+        when(appointmentRepository.countByDoctor_IdAndStatus(10L, AppointmentStatus.CONFIRMED)).thenReturn(4L);
+        when(appointmentRepository.countByDoctor_IdAndStatus(10L, AppointmentStatus.COMPLETED)).thenReturn(5L);
+        when(appointmentRepository.countByDoctor_IdAndStartAtGreaterThanEqualAndStartAtLessThan(
+                eq(10L), any(LocalDateTime.class), any(LocalDateTime.class))).thenReturn(2L);
+        when(appointmentRepository.countUpcomingForDoctor(eq(10L), any(LocalDateTime.class))).thenReturn(6L);
+        when(appointmentRepository.findTop5ByDoctor_IdOrderByCreatedAtDescIdDesc(10L)).thenReturn(List.of());
+
+        var response = service.getDoctorDashboard();
+
+        assertEquals(12L, response.totalAppointments());
+        assertEquals(3L, response.pendingAppointments());
+        assertEquals(4L, response.confirmedAppointments());
+        assertEquals(5L, response.completedAppointments());
+        assertEquals(2L, response.todayAppointments());
+        assertEquals(6L, response.upcomingAppointments());
+        assertEquals(List.of(), response.recentAppointments());
+    }
+
+    @Test
+    void doctorAppointmentSearchAppliesStatusAndDateFiltersToOnlyCurrentDoctor() {
+        authenticate(20L, UserRole.DOCTOR);
+        when(doctorProfileRepository.findByUser_Id(20L)).thenReturn(Optional.of(doctor));
+        LocalDateTime from = START.minusDays(1);
+        LocalDateTime to = END.plusDays(2);
+        Pageable pageable = Pageable.unpaged();
+        when(appointmentRepository.findForAdmin(
+                AppointmentStatus.PENDING, from, to, 10L, null, pageable))
+                .thenReturn(Page.empty());
+
+        Page<AppointmentDtos.DoctorViewResponse> result = service.getDoctorAppointments(
+                AppointmentStatus.PENDING, from, to, pageable);
+
+        assertEquals(0, result.getTotalElements());
+        verify(appointmentRepository).findForAdmin(
+                AppointmentStatus.PENDING, from, to, 10L, null, pageable);
+    }
+
+    @Test
+    void doctorCannotViewAnAppointmentAssignedToAnotherDoctor() {
+        authenticate(20L, UserRole.DOCTOR);
+        User otherUser = org.mockito.Mockito.mock(User.class);
+        when(otherUser.getId()).thenReturn(21L);
+        DoctorProfile otherDoctor = org.mockito.Mockito.mock(DoctorProfile.class);
+        when(otherDoctor.getUser()).thenReturn(otherUser);
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(otherDoctor);
+        when(appointmentRepository.findWithParticipantsById(50L)).thenReturn(Optional.of(appointment));
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getDoctorAppointment(50L));
     }
 
     private static void authenticate(Long userId, UserRole role) {

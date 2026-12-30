@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
+import java.math.BigDecimal;
 import java.util.Optional;
 
 import com.mediconnect.common.exception.BusinessRuleException;
@@ -17,7 +18,10 @@ import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.SpecialistRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -36,10 +40,15 @@ class DoctorServiceTest {
     @Mock
     private SpecialistRepository specialistRepository;
 
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
     @Test
     void doctorUpdateCanReassignToAnActiveSpecialist() {
         DoctorService service = new DoctorService(
-                doctorRepository, patientRepository, userRepository, specialistRepository);
+                doctorRepository, patientRepository, userRepository, specialistRepository, new CurrentUserService());
         Specialist specialist = new Specialist();
         ReflectionTestUtils.setField(specialist, "id", 3L);
         specialist.setName("Cardiology");
@@ -62,7 +71,7 @@ class DoctorServiceTest {
     @Test
     void rejectsProfileForNonDoctorUser() {
         DoctorService service = new DoctorService(
-                doctorRepository, patientRepository, userRepository, specialistRepository);
+                doctorRepository, patientRepository, userRepository, specialistRepository, new CurrentUserService());
         User user = org.mockito.Mockito.mock(User.class);
         when(user.getRole()).thenReturn(UserRole.PATIENT);
         when(userRepository.findById(5L)).thenReturn(Optional.of(user));
@@ -70,5 +79,54 @@ class DoctorServiceTest {
         assertThrows(BusinessRuleException.class, () -> service.createProfile(
                 5L, new com.mediconnect.dto.DoctorDtos.CreateProfileRequest(
                         1L, "Doctor", "123", "MBBS", 2, null, null, null)));
+    }
+
+    @Test
+    void currentDoctorCanUpdateProfileWithoutChangingAdminControlledSpecialist() {
+        DoctorService service = new DoctorService(
+                doctorRepository, patientRepository, userRepository, specialistRepository, new CurrentUserService());
+        User user = org.mockito.Mockito.mock(User.class);
+        when(user.getId()).thenReturn(7L);
+        Specialist specialist = new Specialist();
+        ReflectionTestUtils.setField(specialist, "id", 3L);
+        specialist.setName("Cardiology");
+        DoctorProfile profile = new DoctorProfile();
+        profile.setUser(user);
+        profile.setSpecialist(specialist);
+        profile.setFullName("Old Name");
+        profile.setPhone("555-0000");
+        profile.setQualification("MD");
+        profile.setExperienceYears(5);
+        when(doctorRepository.findByUser_Id(7L)).thenReturn(Optional.of(profile));
+        when(doctorRepository.save(profile)).thenReturn(profile);
+        authenticate(7L, UserRole.DOCTOR);
+
+        DoctorDtos.ProfileResponse response = service.updateCurrentProfile(
+                new DoctorDtos.SelfUpdateProfileRequest(
+                        "New Name", "555-0101", "Fellowship", 6,
+                        new BigDecimal("125.00"), "Bio", null));
+
+        assertEquals(3L, response.specialistId());
+        assertEquals("Fellowship", response.qualification());
+        assertEquals("555-0101", response.phone());
+    }
+
+    @Test
+    void rejectsAnotherRoleFromReadingTheDoctorSelfProfile() {
+        DoctorService service = new DoctorService(
+                doctorRepository, patientRepository, userRepository, specialistRepository, new CurrentUserService());
+        authenticate(7L, UserRole.PATIENT);
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class, service::getCurrentProfile);
+    }
+
+    private static void authenticate(Long userId, UserRole role) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, role.name().toLowerCase() + "@example.test", role),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_" + role.name())));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
     }
 }

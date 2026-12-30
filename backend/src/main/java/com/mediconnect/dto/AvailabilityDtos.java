@@ -36,6 +36,9 @@ public final class AvailabilityDtos {
             Instant updatedAt) {
     }
 
+    public record StatusRequest(@NotNull Boolean active) {
+    }
+
     public record ExceptionResponse(
             Long id,
             Long doctorId,

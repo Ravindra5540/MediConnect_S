@@ -12,20 +12,25 @@ import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.AvailabilityDtos;
+import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.AvailabilityException;
 import com.mediconnect.entity.DoctorAvailability;
 import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.enums.AvailabilityExceptionType;
+import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.AvailabilityExceptionRepository;
 import com.mediconnect.repository.DoctorAvailabilityRepository;
 import com.mediconnect.repository.DoctorProfileRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +49,7 @@ public class DoctorAvailabilityService {
     private final AppointmentRepository appointmentRepository;
     private final EntityManager entityManager;
     private final Clock clock;
+    private final CurrentUserService currentUserService;
 
     public DoctorAvailabilityService(
             DoctorAvailabilityRepository availabilityRepository,
@@ -51,18 +57,21 @@ public class DoctorAvailabilityService {
             DoctorProfileRepository doctorProfileRepository,
             AppointmentRepository appointmentRepository,
             EntityManager entityManager,
-            Clock clock) {
+            Clock clock,
+            CurrentUserService currentUserService) {
         this.availabilityRepository = availabilityRepository;
         this.exceptionRepository = exceptionRepository;
         this.doctorProfileRepository = doctorProfileRepository;
         this.appointmentRepository = appointmentRepository;
         this.entityManager = entityManager;
         this.clock = clock;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AvailabilityDtos.ScheduleResponse createWeeklyAvailability(
             @NotNull Long doctorId, @Valid AvailabilityDtos.ScheduleRequest request) {
+        requireCurrentDoctor(doctorId);
         int slotDuration = request.slotDurationMinutes() == null
                 ? DEFAULT_SLOT_DURATION_MINUTES
                 : request.slotDurationMinutes();
@@ -80,8 +89,18 @@ public class DoctorAvailabilityService {
         ensureNoActiveOverlap(sameDay, null, request.startTime(), request.endTime());
 
         if (inactiveExactMatch != null) {
+            ScheduleInterval previousInterval = new ScheduleInterval(
+                    inactiveExactMatch.getDayOfWeek(),
+                    inactiveExactMatch.getStartTime(),
+                    inactiveExactMatch.getEndTime(),
+                    inactiveExactMatch.getSlotDurationMinutes(),
+                    true);
             inactiveExactMatch.setSlotDurationMinutes(slotDuration);
             inactiveExactMatch.setActive(true);
+            ensureScheduleChangePreservesAppointments(
+                    doctorId,
+                    previousInterval,
+                    availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(doctorId));
             return toScheduleResponse(availabilityRepository.save(inactiveExactMatch));
         }
 
@@ -99,7 +118,10 @@ public class DoctorAvailabilityService {
     public AvailabilityDtos.ScheduleResponse updateWeeklyAvailability(
             @NotNull Long availabilityId, @Valid AvailabilityDtos.ScheduleRequest request) {
         DoctorAvailability schedule = requireSchedule(availabilityId);
-        lockDoctor(schedule.getDoctor().getId());
+        Long doctorId = schedule.getDoctor().getId();
+        requireCurrentDoctor(doctorId);
+        lockDoctor(doctorId);
+        ScheduleInterval previousInterval = ScheduleInterval.from(schedule);
         int slotDuration = request.slotDurationMinutes() == null
                 ? DEFAULT_SLOT_DURATION_MINUTES
                 : request.slotDurationMinutes();
@@ -122,11 +144,15 @@ public class DoctorAvailabilityService {
         schedule.setStartTime(request.startTime());
         schedule.setEndTime(request.endTime());
         schedule.setSlotDurationMinutes(slotDuration);
+        ensureScheduleChangePreservesAppointments(
+                doctorId,
+                previousInterval,
+                availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(doctorId));
         return toScheduleResponse(availabilityRepository.save(schedule));
     }
 
     public List<AvailabilityDtos.ScheduleResponse> getDoctorAvailability(@NotNull Long doctorId) {
-        requireDoctor(doctorId);
+        requireCurrentDoctor(doctorId);
         return availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(doctorId).stream()
                 .map(DoctorAvailabilityService::toScheduleResponse)
                 .toList();
@@ -135,7 +161,7 @@ public class DoctorAvailabilityService {
     public List<AvailabilityDtos.ScheduleResponse> getAvailabilityByWeekday(
             @NotNull Long doctorId, int dayOfWeek) {
         validateWeekday(dayOfWeek);
-        requireDoctor(doctorId);
+        requireCurrentDoctor(doctorId);
         return availabilityRepository.findByDoctor_IdAndDayOfWeekOrderByStartTimeAsc(doctorId, dayOfWeek)
                 .stream()
                 .map(DoctorAvailabilityService::toScheduleResponse)
@@ -145,6 +171,7 @@ public class DoctorAvailabilityService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AvailabilityDtos.ScheduleResponse activateAvailability(@NotNull Long availabilityId) {
         DoctorAvailability schedule = requireSchedule(availabilityId);
+        requireCurrentDoctor(schedule.getDoctor().getId());
         lockDoctor(schedule.getDoctor().getId());
         if (!schedule.isActive()) {
             List<DoctorAvailability> sameDay = availabilityRepository
@@ -160,14 +187,22 @@ public class DoctorAvailabilityService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AvailabilityDtos.ScheduleResponse deactivateAvailability(@NotNull Long availabilityId) {
         DoctorAvailability schedule = requireSchedule(availabilityId);
-        lockDoctor(schedule.getDoctor().getId());
+        Long doctorId = schedule.getDoctor().getId();
+        requireCurrentDoctor(doctorId);
+        lockDoctor(doctorId);
+        ScheduleInterval previousInterval = ScheduleInterval.from(schedule);
         schedule.setActive(false);
+        ensureScheduleChangePreservesAppointments(
+                doctorId,
+                previousInterval,
+                availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(doctorId));
         return toScheduleResponse(availabilityRepository.save(schedule));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AvailabilityDtos.ExceptionResponse createUnavailableDate(
             @NotNull Long doctorId, @Valid AvailabilityDtos.UnavailableDateRequest request) {
+        requireCurrentDoctor(doctorId);
         DoctorProfile doctor = lockDoctor(doctorId);
         ensureNoExistingException(doctorId, request.exceptionDate());
         LocalDate date = request.exceptionDate();
@@ -188,6 +223,7 @@ public class DoctorAvailabilityService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public AvailabilityDtos.ExceptionResponse createCustomHours(
             @NotNull Long doctorId, @Valid AvailabilityDtos.CustomHoursRequest request) {
+        requireCurrentDoctor(doctorId);
         validateClockTime(request.startTime(), "Custom-hours start time");
         validateClockTime(request.endTime(), "Custom-hours end time");
         if (!request.startTime().isBefore(request.endTime())) {
@@ -210,6 +246,7 @@ public class DoctorAvailabilityService {
 
     public AvailabilityDtos.ExceptionResponse getExceptionForDate(
             @NotNull Long doctorId, @NotNull LocalDate date) {
+        requireCurrentDoctor(doctorId);
         return exceptionRepository.findByDoctor_IdAndExceptionDate(doctorId, date)
                 .map(DoctorAvailabilityService::toExceptionResponse)
                 .orElseThrow(() -> new ResourceNotFoundException("Availability exception", doctorId + "/" + date));
@@ -220,7 +257,7 @@ public class DoctorAvailabilityService {
         if (endDate.isBefore(startDate)) {
             throw new BusinessRuleException("The exception range end date cannot precede its start date.");
         }
-        requireDoctor(doctorId);
+        requireCurrentDoctor(doctorId);
         return exceptionRepository
                 .findByDoctor_IdAndExceptionDateBetweenOrderByExceptionDateAsc(doctorId, startDate, endDate)
                 .stream()
@@ -304,6 +341,51 @@ public class DoctorAvailabilityService {
         }
     }
 
+    private void ensureScheduleChangePreservesAppointments(
+            Long doctorId,
+            ScheduleInterval previousInterval,
+            List<DoctorAvailability> resultingSchedules) {
+        if (!previousInterval.active()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        for (Appointment appointment : appointmentRepository.findReservedAppointmentsForDoctor(doctorId, now)) {
+            if (!matches(appointment, previousInterval)) {
+                continue;
+            }
+            long resultingMatches = resultingSchedules.stream()
+                    .filter(DoctorAvailability::isActive)
+                    .filter(schedule -> matches(appointment, ScheduleInterval.from(schedule)))
+                    .count();
+            if (resultingMatches != 1) {
+                throw new ConflictException(
+                        "Availability cannot invalidate a pending or confirmed appointment.");
+            }
+        }
+    }
+
+    private static boolean matches(Appointment appointment, ScheduleInterval interval) {
+        if (!interval.active()
+                || appointment.getStartAt().getDayOfWeek().getValue() != interval.dayOfWeek()
+                || !appointment.getStartAt().toLocalDate().equals(appointment.getEndAt().toLocalDate())
+                || appointment.getStartAt().getSecond() != 0
+                || appointment.getStartAt().getNano() != 0
+                || appointment.getEndAt().getSecond() != 0
+                || appointment.getEndAt().getNano() != 0
+                || appointment.getStartAt().toLocalTime().isBefore(interval.startTime())
+                || appointment.getEndAt().toLocalTime().isAfter(interval.endTime())) {
+            return false;
+        }
+        long durationMinutes = Duration.between(appointment.getStartAt(), appointment.getEndAt()).toMinutes();
+        long offsetMinutes = Duration.between(
+                interval.startTime(), appointment.getStartAt().toLocalTime()).toMinutes();
+        return durationMinutes == interval.slotDurationMinutes()
+                && Duration.between(appointment.getStartAt(), appointment.getEndAt()).getSeconds()
+                        == durationMinutes * 60
+                && offsetMinutes >= 0
+                && offsetMinutes % interval.slotDurationMinutes() == 0;
+    }
+
     private void ensureNoActiveOverlap(
             List<DoctorAvailability> schedules, Long ignoredId, LocalTime start, LocalTime end) {
         boolean overlaps = schedules.stream()
@@ -352,6 +434,18 @@ public class DoctorAvailabilityService {
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile", doctorId));
     }
 
+    private DoctorProfile requireCurrentDoctor(Long doctorId) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.DOCTOR) {
+            throw new AccessDeniedException("Availability access is restricted to doctors.");
+        }
+        DoctorProfile doctor = requireDoctor(doctorId);
+        if (!Objects.equals(doctor.getUser().getId(), currentUser.userId())) {
+            throw new AccessDeniedException("The authenticated doctor cannot access this availability.");
+        }
+        return doctor;
+    }
+
     private DoctorProfile lockDoctor(Long doctorId) {
         DoctorProfile doctor = entityManager.find(
                 DoctorProfile.class, doctorId, LockModeType.PESSIMISTIC_WRITE);
@@ -394,5 +488,22 @@ public class DoctorAvailabilityService {
                 exception.getReason(),
                 exception.getCreatedAt(),
                 exception.getUpdatedAt());
+    }
+
+    private record ScheduleInterval(
+            int dayOfWeek,
+            LocalTime startTime,
+            LocalTime endTime,
+            int slotDurationMinutes,
+            boolean active) {
+
+        private static ScheduleInterval from(DoctorAvailability schedule) {
+            return new ScheduleInterval(
+                    schedule.getDayOfWeek(),
+                    schedule.getStartTime(),
+                    schedule.getEndTime(),
+                    schedule.getSlotDurationMinutes(),
+                    schedule.isActive());
+        }
     }
 }

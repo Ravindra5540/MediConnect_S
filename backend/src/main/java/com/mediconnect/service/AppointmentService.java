@@ -1,6 +1,7 @@
 package com.mediconnect.service;
 
 import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -8,6 +9,7 @@ import java.util.Objects;
 import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ResourceNotFoundException;
 import com.mediconnect.dto.AppointmentDtos;
+import com.mediconnect.dto.DoctorDtos;
 import com.mediconnect.dto.NotificationDtos;
 import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.DoctorProfile;
@@ -179,6 +181,72 @@ public class AppointmentService {
                 .map(AppointmentService::toResponse);
     }
 
+    public DoctorDtos.DashboardResponse getDoctorDashboard() {
+        DoctorProfile doctor = requireCurrentDoctorProfile();
+        Long doctorId = doctor.getId();
+        LocalDate today = LocalDate.now(clock);
+        LocalDateTime dayStart = today.atStartOfDay();
+        LocalDateTime nextDay = today.plusDays(1).atStartOfDay();
+        List<AppointmentDtos.DoctorViewResponse> recent = appointmentRepository
+                .findTop5ByDoctor_IdOrderByCreatedAtDescIdDesc(doctorId)
+                .stream()
+                .map(AppointmentService::toDoctorViewResponse)
+                .toList();
+        return new DoctorDtos.DashboardResponse(
+                appointmentRepository.countByDoctor_Id(doctorId),
+                appointmentRepository.countByDoctor_IdAndStatus(doctorId, AppointmentStatus.PENDING),
+                appointmentRepository.countByDoctor_IdAndStatus(doctorId, AppointmentStatus.CONFIRMED),
+                appointmentRepository.countByDoctor_IdAndStatus(doctorId, AppointmentStatus.COMPLETED),
+                appointmentRepository.countByDoctor_IdAndStartAtGreaterThanEqualAndStartAtLessThan(
+                        doctorId, dayStart, nextDay),
+                appointmentRepository.countUpcomingForDoctor(doctorId, LocalDateTime.now(clock)),
+                recent);
+    }
+
+    public Page<AppointmentDtos.DoctorViewResponse> getDoctorAppointments(
+            AppointmentStatus status,
+            LocalDateTime from,
+            LocalDateTime to,
+            Pageable pageable) {
+        DoctorProfile doctor = requireCurrentDoctorProfile();
+        validateAppointmentDateRange(from, to);
+        return appointmentRepository.findForAdmin(status, from, to, doctor.getId(), null, pageable)
+                .map(AppointmentService::toDoctorViewResponse);
+    }
+
+    public AppointmentDtos.DoctorViewResponse getDoctorAppointment(@NotNull Long appointmentId) {
+        AuthenticatedUser currentUser = requireCurrentDoctorUser();
+        Appointment appointment = appointmentRepository.findWithParticipantsById(appointmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment", appointmentId));
+        if (!Objects.equals(currentUser.userId(), appointment.getDoctor().getUser().getId())) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "The authenticated doctor cannot access this appointment.");
+        }
+        return toDoctorViewResponse(appointment);
+    }
+
+    @Transactional
+    public AppointmentDtos.Response confirmForCurrentDoctor(@NotNull Long appointmentId) {
+        return confirm(appointmentId, requireCurrentDoctorUser().userId());
+    }
+
+    @Transactional
+    public AppointmentDtos.Response rejectForCurrentDoctor(
+            @NotNull Long appointmentId, @NotNull String reason) {
+        return reject(appointmentId, requireCurrentDoctorUser().userId(), reason);
+    }
+
+    @Transactional
+    public AppointmentDtos.Response completeForCurrentDoctor(@NotNull Long appointmentId) {
+        return complete(appointmentId, requireCurrentDoctorUser().userId());
+    }
+
+    @Transactional
+    public AppointmentDtos.Response cancelForCurrentDoctor(
+            @NotNull Long appointmentId, @NotNull String reason) {
+        return cancel(appointmentId, requireCurrentDoctorUser().userId(), reason);
+    }
+
     @Transactional
     public AppointmentDtos.Response confirm(@NotNull Long appointmentId, @NotNull Long actingUserId) {
         return transition(appointmentId, actingUserId, AppointmentStatus.CONFIRMED, null,
@@ -260,9 +328,6 @@ public class AppointmentService {
 
     private static void requireTransitionOwner(
             AuthenticatedUser actor, Appointment appointment, AppointmentStatus newStatus) {
-        if (actor.role() == UserRole.ADMIN) {
-            return;
-        }
         Long patientUserId = appointment.getPatient().getUser().getId();
         Long doctorUserId = appointment.getDoctor().getUser().getId();
         boolean assignedPatient = actor.role() == UserRole.PATIENT
@@ -316,6 +381,28 @@ public class AppointmentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile", doctorProfileId));
     }
 
+    private DoctorProfile requireCurrentDoctorProfile() {
+        AuthenticatedUser currentUser = requireCurrentDoctorUser();
+        return doctorProfileRepository.findByUser_Id(currentUser.userId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Doctor profile for user", currentUser.userId()));
+    }
+
+    private AuthenticatedUser requireCurrentDoctorUser() {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.DOCTOR) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "This operation is restricted to doctors.");
+        }
+        return currentUser;
+    }
+
+    private static void validateAppointmentDateRange(LocalDateTime from, LocalDateTime to) {
+        if (from != null && to != null && to.isBefore(from)) {
+            throw new BusinessRuleException("The appointment date range end cannot precede its start.");
+        }
+    }
+
     private static void requireReason(String reason, String message) {
         if (reason == null || reason.isBlank()) {
             throw new BusinessRuleException(message);
@@ -341,5 +428,14 @@ public class AppointmentService {
                 appointment.getCancellationReason(),
                 appointment.getCreatedAt(),
                 appointment.getUpdatedAt());
+    }
+
+    private static AppointmentDtos.DoctorViewResponse toDoctorViewResponse(Appointment appointment) {
+        return new AppointmentDtos.DoctorViewResponse(
+                toResponse(appointment),
+                new AppointmentDtos.PatientSummary(
+                        appointment.getPatient().getId(),
+                        appointment.getPatient().getFullName(),
+                        appointment.getPatient().getPhone()));
     }
 }

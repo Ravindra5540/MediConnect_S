@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.util.Optional;
 
 import com.mediconnect.entity.User;
-import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.UserRepository;
 
 import jakarta.servlet.FilterChain;

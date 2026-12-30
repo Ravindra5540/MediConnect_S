@@ -8,7 +8,6 @@ import static org.mockito.Mockito.when;
 
 import java.util.Optional;
 
-import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.dto.PatientDtos;
 import com.mediconnect.entity.PatientProfile;

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.lenient;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -17,18 +18,25 @@ import java.util.Optional;
 import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.dto.AvailabilityDtos;
+import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.AvailabilityException;
 import com.mediconnect.entity.DoctorAvailability;
 import com.mediconnect.entity.DoctorProfile;
+import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AvailabilityExceptionType;
+import com.mediconnect.entity.enums.AppointmentStatus;
+import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.AvailabilityExceptionRepository;
 import com.mediconnect.repository.DoctorAvailabilityRepository;
 import com.mediconnect.repository.DoctorProfileRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -51,10 +59,24 @@ class DoctorAvailabilityServiceTest {
     @Mock
     private EntityManager entityManager;
 
+    private DoctorProfile ownerProfile;
+
     private DoctorAvailabilityService service() {
+        User user = org.mockito.Mockito.mock(User.class);
+        ownerProfile = org.mockito.Mockito.mock(DoctorProfile.class);
+        lenient().when(user.getId()).thenReturn(20L);
+        lenient().when(ownerProfile.getId()).thenReturn(10L);
+        lenient().when(ownerProfile.getUser()).thenReturn(user);
+        lenient().when(doctorRepository.findById(10L)).thenReturn(Optional.of(ownerProfile));
+        authenticate(20L, UserRole.DOCTOR);
         return new DoctorAvailabilityService(
                 availabilityRepository, exceptionRepository, doctorRepository, appointmentRepository,
-                entityManager, CLOCK);
+                entityManager, CLOCK, new CurrentUserService());
+    }
+
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -101,6 +123,8 @@ class DoctorAvailabilityServiceTest {
         DoctorAvailability inactive = new DoctorAvailability();
         inactive.setStartTime(LocalTime.of(9, 0));
         inactive.setEndTime(LocalTime.of(11, 0));
+        inactive.setDayOfWeek(1);
+        inactive.setSlotDurationMinutes(30);
         inactive.setActive(false);
         when(availabilityRepository.findByDoctor_IdAndDayOfWeekOrderByStartTimeAsc(10L, 1))
                 .thenReturn(List.of(inactive));
@@ -119,6 +143,8 @@ class DoctorAvailabilityServiceTest {
         DoctorAvailability inactive = new DoctorAvailability();
         inactive.setStartTime(LocalTime.of(9, 0));
         inactive.setEndTime(LocalTime.of(11, 0));
+        inactive.setDayOfWeek(1);
+        inactive.setSlotDurationMinutes(30);
         inactive.setActive(false);
         DoctorProfile doctor = org.mockito.Mockito.mock(DoctorProfile.class);
         when(doctor.getId()).thenReturn(10L);
@@ -168,5 +194,100 @@ class DoctorAvailabilityServiceTest {
 
         assertEquals(20, service().getSlotDurationForAppointment(
                 10L, LocalDateTime.of(2027, 1, 4, 10, 20), LocalDateTime.of(2027, 1, 4, 10, 40)));
+    }
+
+    @Test
+    void rejectsAvailabilityAccessForAnotherDoctor() {
+        DoctorAvailabilityService service = service();
+        authenticate(99L, UserRole.DOCTOR);
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getDoctorAvailability(10L));
+    }
+
+    @Test
+    void weeklyUpdateCannotInvalidateAnExistingReservedAppointment() {
+        DoctorAvailabilityService service = service();
+        DoctorAvailability schedule = weeklySchedule(5L);
+        Appointment appointment = reservedAppointment();
+        when(availabilityRepository.findById(5L)).thenReturn(Optional.of(schedule));
+        when(entityManager.find(DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE))
+                .thenReturn(ownerProfile);
+        when(availabilityRepository.findByDoctor_IdAndDayOfWeekOrderByStartTimeAsc(10L, 1))
+                .thenReturn(List.of(schedule));
+        when(availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(10L))
+                .thenReturn(List.of(schedule));
+        when(appointmentRepository.findReservedAppointmentsForDoctor(10L, LocalDateTime.now(CLOCK)))
+                .thenReturn(List.of(appointment));
+
+        assertThrows(ConflictException.class, () -> service.updateWeeklyAvailability(
+                5L, new AvailabilityDtos.ScheduleRequest(
+                        1, LocalTime.of(10, 0), LocalTime.of(12, 0), 30)));
+    }
+
+    @Test
+    void deactivationCannotInvalidateAnExistingReservedAppointment() {
+        DoctorAvailabilityService service = service();
+        DoctorAvailability schedule = weeklySchedule(6L);
+        Appointment appointment = reservedAppointment();
+        when(availabilityRepository.findById(6L)).thenReturn(Optional.of(schedule));
+        when(entityManager.find(DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE))
+                .thenReturn(ownerProfile);
+        when(availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(10L))
+                .thenReturn(List.of(schedule));
+        when(appointmentRepository.findReservedAppointmentsForDoctor(10L, LocalDateTime.now(CLOCK)))
+                .thenReturn(List.of(appointment));
+
+        assertThrows(ConflictException.class, () -> service.deactivateAvailability(6L));
+    }
+
+    @Test
+    void reactivationCannotChangeSlotDurationForAnExistingReservedAppointment() {
+        DoctorAvailabilityService service = service();
+        DoctorAvailability schedule = weeklySchedule(7L);
+        schedule.setActive(false);
+        Appointment appointment = reservedAppointment();
+        when(entityManager.find(DoctorProfile.class, 10L, LockModeType.PESSIMISTIC_WRITE))
+                .thenReturn(ownerProfile);
+        when(availabilityRepository.findByDoctor_IdAndDayOfWeekOrderByStartTimeAsc(10L, 1))
+                .thenReturn(List.of(schedule));
+        when(availabilityRepository.findByDoctor_IdOrderByDayOfWeekAscStartTimeAsc(10L))
+                .thenReturn(List.of(schedule));
+        when(appointmentRepository.findReservedAppointmentsForDoctor(10L, LocalDateTime.now(CLOCK)))
+                .thenReturn(List.of(appointment));
+
+        assertThrows(ConflictException.class, () -> service.createWeeklyAvailability(
+                10L, new AvailabilityDtos.ScheduleRequest(
+                        1, LocalTime.of(9, 0), LocalTime.of(11, 0), 60)));
+    }
+
+    private DoctorAvailability weeklySchedule(Long id) {
+        DoctorAvailability schedule = new DoctorAvailability();
+        org.springframework.test.util.ReflectionTestUtils.setField(schedule, "id", id);
+        schedule.setDoctor(ownerProfile);
+        schedule.setDayOfWeek(1);
+        schedule.setStartTime(LocalTime.of(9, 0));
+        schedule.setEndTime(LocalTime.of(11, 0));
+        schedule.setSlotDurationMinutes(30);
+        schedule.setActive(true);
+        return schedule;
+    }
+
+    private Appointment reservedAppointment() {
+        Appointment appointment = new Appointment();
+        appointment.setStartAt(LocalDateTime.of(2027, 1, 4, 9, 30));
+        appointment.setEndAt(LocalDateTime.of(2027, 1, 4, 10, 0));
+        appointment.setStatus(AppointmentStatus.PENDING);
+        return appointment;
+    }
+
+    private static void authenticate(Long userId, UserRole role) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, role.name().toLowerCase() + "@example.com", role),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_" + role.name())));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
     }
 }

@@ -2,6 +2,7 @@ package com.mediconnect.service;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 import com.mediconnect.common.exception.BusinessRuleException;
 import com.mediconnect.common.exception.ConflictException;
@@ -11,13 +12,17 @@ import com.mediconnect.entity.Appointment;
 import com.mediconnect.entity.DoctorInstruction;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AppointmentStatus;
+import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.DoctorInstructionRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
@@ -31,25 +36,28 @@ public class DoctorInstructionService {
     private final AppointmentRepository appointmentRepository;
     private final UserRepository userRepository;
     private final Clock clock;
+    private final CurrentUserService currentUserService;
 
     public DoctorInstructionService(
             DoctorInstructionRepository instructionRepository,
             AppointmentRepository appointmentRepository,
             UserRepository userRepository,
-            Clock clock) {
+            Clock clock,
+            CurrentUserService currentUserService) {
         this.instructionRepository = instructionRepository;
         this.appointmentRepository = appointmentRepository;
         this.userRepository = userRepository;
         this.clock = clock;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional
     public DoctorInstructionDtos.Response create(
             @NotNull Long appointmentId,
-            @NotNull Long actingUserId,
             @Valid DoctorInstructionDtos.Request request) {
         Appointment appointment = requireAppointment(appointmentId);
-        User creator = requireUser(actingUserId);
+        AuthenticatedUser currentUser = requireAssignedDoctor(appointment);
+        User creator = requireUser(currentUser.userId());
         ensureAppointmentCanReceiveInstructions(appointment);
         if (instructionRepository.existsByAppointment_Id(appointmentId)) {
             throw new ConflictException("An instruction record already exists for this appointment.");
@@ -65,10 +73,9 @@ public class DoctorInstructionService {
     @Transactional
     public DoctorInstructionDtos.Response update(
             @NotNull Long appointmentId,
-            @NotNull Long actingUserId,
             @Valid DoctorInstructionDtos.Request request) {
-        requireUser(actingUserId);
         Appointment appointment = requireAppointment(appointmentId);
+        requireAssignedDoctor(appointment);
         ensureAppointmentCanReceiveInstructions(appointment);
         DoctorInstruction instruction = instructionRepository.findByAppointment_Id(appointmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor instruction", appointmentId));
@@ -77,9 +84,20 @@ public class DoctorInstructionService {
     }
 
     public DoctorInstructionDtos.Response getByAppointmentId(@NotNull Long appointmentId) {
+        Appointment appointment = requireAppointment(appointmentId);
+        requireAssignedDoctor(appointment);
         return instructionRepository.findByAppointment_Id(appointmentId)
                 .map(DoctorInstructionService::toResponse)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor instruction", appointmentId));
+    }
+
+    private AuthenticatedUser requireAssignedDoctor(Appointment appointment) {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.DOCTOR
+                || !Objects.equals(currentUser.userId(), appointment.getDoctor().getUser().getId())) {
+            throw new AccessDeniedException("Only the assigned doctor can access appointment instructions.");
+        }
+        return currentUser;
     }
 
     private void ensureAppointmentCanReceiveInstructions(Appointment appointment) {

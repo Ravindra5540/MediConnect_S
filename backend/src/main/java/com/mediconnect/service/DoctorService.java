@@ -14,10 +14,13 @@ import com.mediconnect.repository.DoctorProfileRepository;
 import com.mediconnect.repository.PatientProfileRepository;
 import com.mediconnect.repository.SpecialistRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -33,16 +36,19 @@ public class DoctorService {
     private final PatientProfileRepository patientProfileRepository;
     private final UserRepository userRepository;
     private final SpecialistRepository specialistRepository;
+    private final CurrentUserService currentUserService;
 
     public DoctorService(
             DoctorProfileRepository doctorProfileRepository,
             PatientProfileRepository patientProfileRepository,
             UserRepository userRepository,
-            SpecialistRepository specialistRepository) {
+            SpecialistRepository specialistRepository,
+            CurrentUserService currentUserService) {
         this.doctorProfileRepository = doctorProfileRepository;
         this.patientProfileRepository = patientProfileRepository;
         this.userRepository = userRepository;
         this.specialistRepository = specialistRepository;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional
@@ -84,6 +90,10 @@ public class DoctorService {
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile for user", userId));
     }
 
+    public DoctorDtos.ProfileResponse getCurrentProfile() {
+        return toResponse(requireCurrentDoctorProfile());
+    }
+
     public Page<DoctorDtos.ProfileResponse> getBySpecialist(
             @NotNull Long specialistId, @NotNull Pageable pageable) {
         requireSpecialist(specialistId);
@@ -122,6 +132,15 @@ public class DoctorService {
     }
 
     @Transactional
+    public DoctorDtos.ProfileResponse updateCurrentProfile(
+            @Valid DoctorDtos.SelfUpdateProfileRequest request) {
+        DoctorProfile profile = requireCurrentDoctorProfile();
+        apply(profile, request.fullName(), request.phone(), request.qualification(),
+                request.experienceYears(), request.consultationFee(), request.bio(), request.profileImageUrl());
+        return toResponse(doctorProfileRepository.save(profile));
+    }
+
+    @Transactional
     public DoctorDtos.ProfileResponse setAcceptingAppointments(@NotNull Long profileId, boolean accepting) {
         DoctorProfile profile = doctorProfileRepository.findById(profileId)
                 .orElseThrow(() -> new ResourceNotFoundException("Doctor profile", profileId));
@@ -147,6 +166,16 @@ public class DoctorService {
         }
         return specialistRepository.findById(specialistId)
                 .orElseThrow(() -> new ResourceNotFoundException("Specialist", specialistId));
+    }
+
+    private DoctorProfile requireCurrentDoctorProfile() {
+        AuthenticatedUser currentUser = currentUserService.requireCurrentUser();
+        if (currentUser.role() != UserRole.DOCTOR) {
+            throw new AccessDeniedException("Doctor profile access is restricted to doctors.");
+        }
+        return doctorProfileRepository.findByUser_Id(currentUser.userId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Doctor profile for user", currentUser.userId()));
     }
 
     private static void apply(

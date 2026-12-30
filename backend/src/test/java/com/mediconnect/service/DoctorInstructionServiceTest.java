@@ -15,13 +15,18 @@ import java.util.Optional;
 import com.mediconnect.common.exception.ConflictException;
 import com.mediconnect.dto.DoctorInstructionDtos;
 import com.mediconnect.entity.Appointment;
+import com.mediconnect.entity.DoctorProfile;
 import com.mediconnect.entity.DoctorInstruction;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.AppointmentStatus;
+import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.AppointmentRepository;
 import com.mediconnect.repository.DoctorInstructionRepository;
 import com.mediconnect.repository.UserRepository;
+import com.mediconnect.security.AuthenticatedUser;
+import com.mediconnect.security.CurrentUserService;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -40,19 +45,58 @@ class DoctorInstructionServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @AfterEach
+    void clearAuthentication() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
     @Test
     void refusesSecondInstructionForAnAppointment() {
         DoctorInstructionService service = new DoctorInstructionService(
-                instructionRepository, appointmentRepository, userRepository, CLOCK);
+                instructionRepository, appointmentRepository, userRepository, CLOCK, new CurrentUserService());
         Appointment appointment = new Appointment();
         appointment.setStatus(AppointmentStatus.PENDING);
         appointment.setStartAt(LocalDateTime.now(CLOCK).plusDays(1));
+        appointment.setDoctor(doctorForUser(4L));
         when(appointmentRepository.findById(3L)).thenReturn(Optional.of(appointment));
         when(userRepository.findById(4L)).thenReturn(Optional.of(org.mockito.Mockito.mock(User.class)));
         when(instructionRepository.existsByAppointment_Id(3L)).thenReturn(true);
+        authenticate(4L);
 
         assertThrows(ConflictException.class, () -> service.create(
-                3L, 4L, new DoctorInstructionDtos.Request("Drink warm water.")));
+                3L, new DoctorInstructionDtos.Request("Drink warm water.")));
         verify(instructionRepository, never()).save(any(DoctorInstruction.class));
+    }
+
+    @Test
+    void refusesInstructionsForAnAppointmentAssignedToAnotherDoctor() {
+        DoctorInstructionService service = new DoctorInstructionService(
+                instructionRepository, appointmentRepository, userRepository, CLOCK, new CurrentUserService());
+        Appointment appointment = new Appointment();
+        appointment.setDoctor(doctorForUser(20L));
+        when(appointmentRepository.findById(3L)).thenReturn(Optional.of(appointment));
+        authenticate(4L);
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class, () -> service.create(
+                3L, new DoctorInstructionDtos.Request("Drink warm water.")));
+        verify(userRepository, never()).findById(any());
+    }
+
+    private static DoctorProfile doctorForUser(Long id) {
+        DoctorProfile doctor = new DoctorProfile();
+        User user = org.mockito.Mockito.mock(User.class);
+        when(user.getId()).thenReturn(id);
+        doctor.setUser(user);
+        return doctor;
+    }
+
+    private static void authenticate(Long userId) {
+        var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                new AuthenticatedUser(userId, "doctor@example.com", UserRole.DOCTOR),
+                null,
+                java.util.List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority(
+                        "ROLE_DOCTOR")));
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
     }
 }

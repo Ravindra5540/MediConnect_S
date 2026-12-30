@@ -38,4 +38,13 @@ public final class AppointmentDtos {
             Instant createdAt,
             Instant updatedAt) {
     }
+
+    public record PatientSummary(Long profileId, String fullName, String phone) {
+    }
+
+    public record DoctorViewResponse(Response appointment, PatientSummary patient) {
+    }
+
+    public record ReasonRequest(@NotBlank @Size(max = 1000) String reason) {
+    }
 }

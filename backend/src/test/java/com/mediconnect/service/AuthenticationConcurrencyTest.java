@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit;
 
 import com.mediconnect.dto.AuthDtos;
 import com.mediconnect.dto.RefreshTokenDtos;
-import com.mediconnect.entity.RefreshToken;
 import com.mediconnect.entity.User;
 import com.mediconnect.entity.enums.UserRole;
 import com.mediconnect.repository.RefreshTokenRepository;

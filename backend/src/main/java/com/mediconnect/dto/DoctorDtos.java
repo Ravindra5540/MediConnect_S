@@ -2,6 +2,7 @@ package com.mediconnect.dto;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
@@ -36,6 +37,16 @@ public final class DoctorDtos {
             @Size(max = 2048) String profileImageUrl) {
     }
 
+    public record SelfUpdateProfileRequest(
+            @NotBlank @Size(max = 160) String fullName,
+            @NotBlank @Size(max = 32) String phone,
+            @NotBlank @Size(max = 255) String qualification,
+            @PositiveOrZero @Max(65535) Integer experienceYears,
+            @PositiveOrZero @Digits(integer = 8, fraction = 2) BigDecimal consultationFee,
+            String bio,
+            @Size(max = 2048) String profileImageUrl) {
+    }
+
     public record ProfileResponse(
             Long id,
             Long userId,
@@ -51,5 +62,15 @@ public final class DoctorDtos {
             boolean acceptingAppointments,
             Instant createdAt,
             Instant updatedAt) {
+    }
+
+    public record DashboardResponse(
+            long totalAppointments,
+            long pendingAppointments,
+            long confirmedAppointments,
+            long completedAppointments,
+            long todayAppointments,
+            long upcomingAppointments,
+            List<AppointmentDtos.DoctorViewResponse> recentAppointments) {
     }
 }
